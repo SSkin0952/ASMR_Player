@@ -30,7 +30,7 @@ class TranslationTests(unittest.TestCase):
             translated = prepared.with_name('luna_' + prepared.name)
             translated.write_text(normalized.replace('こんにちは こんばんは', '你好 晚上好'), encoding='utf-8')
             result = import_translation(translated)
-            self.assertEqual(result, source.with_name('01.wav.zh.vtt'))
+            self.assertEqual(result, source.with_name('01.wav.zh.vtt').resolve())
             self.assertEqual(source.read_text(encoding='utf-8'), text)
             self.assertEqual(subtitle_for(root / '01.wav'), result)
             with self.assertRaises(FileExistsError): import_translation(translated)

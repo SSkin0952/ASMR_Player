@@ -57,3 +57,22 @@ class ImportCacheTests(unittest.TestCase):
             events = []
             self.assertEqual(scan_projects(temp, lambda *event: events.append(event)), ([], []))
             self.assertEqual(events[0][:2], (0, 0))
+
+
+class WindowsAliasTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=='nt','Windows path aliases')
+    def test_short_path_scan_roundtrip_matches_canonical_library(self):
+        import ctypes
+        from ctypes import wintypes
+        with tempfile.TemporaryDirectory(prefix='asmr-library-long-name-') as temp:
+            root=Path(temp)/'library with long name';project=root/'project';project.mkdir(parents=True)
+            (project/'cover.png').touch()
+            api=ctypes.windll.kernel32.GetShortPathNameW
+            api.argtypes=[wintypes.LPCWSTR,wintypes.LPWSTR,wintypes.DWORD];api.restype=wintypes.DWORD
+            buffer=ctypes.create_unicode_buffer(32768)
+            self.assertTrue(api(str(root),buffer,len(buffer)))
+            alias=Path(buffer.value)
+            projects,_=scan_projects(alias)
+            self.assertEqual(projects[0].path,project.resolve())
+            save_index(Path(temp)/'data',alias,projects)
+            self.assertEqual(load_index(Path(temp)/'data',root),projects)

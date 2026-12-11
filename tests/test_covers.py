@@ -43,9 +43,9 @@ class CoverChoiceTests(unittest.TestCase):
             raw=image.read_bytes()
             settings=base/'data/project-covers.json'
             store=CoverStore(settings);store.set(project,image)
-            self.assertEqual(CoverStore(settings).get(project),image)
+            self.assertEqual(CoverStore(settings).get(project),image.resolve())
             renamed=base/'【日文版】项目';project.rename(renamed)
-            self.assertEqual(CoverStore(settings).get(renamed),renamed/'image.png')
+            self.assertEqual(CoverStore(settings).get(renamed),(renamed/'image.png').resolve())
             self.assertEqual((renamed/'image.png').read_bytes(),raw)
             store=CoverStore(settings);store.reset(renamed)
             self.assertIsNone(CoverStore(settings).get(renamed))

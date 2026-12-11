@@ -71,6 +71,7 @@ def first_cover(directory, visit=None):
 def scan_projects(directory, progress=None, cancelled=lambda: False):
     projects, warnings = [], []
     if cancelled(): raise ScanCancelled()
+    directory=Path(directory).resolve()
     folders = [p for p in entries(directory) if p.is_dir()]
     total = len(folders)
     if progress: progress(0, total, '准备扫描')

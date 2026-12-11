@@ -18,8 +18,8 @@ def cache_file(home, directory):
 
 def save_index(home, directory, projects):
     root = Path(directory).resolve()
-    records = [{'path': str(p.path.relative_to(root)),
-                'cover': str(p.cover.relative_to(root)) if p.cover else None}
+    records = [{'path': str(p.path.resolve().relative_to(root)),
+                'cover': str(p.cover.resolve().relative_to(root)) if p.cover else None}
                for p in projects]
     target = cache_file(home, root)
     target.parent.mkdir(parents=True, exist_ok=True)
