@@ -32,7 +32,7 @@ class TranslationTests(unittest.TestCase):
             result = import_translation(translated)
             self.assertEqual(result, source.with_name('01.wav.zh.vtt').resolve())
             self.assertEqual(source.read_text(encoding='utf-8'), text)
-            self.assertEqual(subtitle_for(root / '01.wav'), result)
+            self.assertTrue(subtitle_for(root / '01.wav').samefile(result))
             with self.assertRaises(FileExistsError): import_translation(translated)
             result.unlink()
             translated.write_text(normalized.replace('01.500', '02.500'), encoding='utf-8')
