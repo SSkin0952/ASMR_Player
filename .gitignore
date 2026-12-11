@@ -1,0 +1,42 @@
+# Local runtime, private libraries, settings and caches
+_runtime/
+tools/
+data/
+artifacts/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.lnk
+*.log
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+# Media and generated archives are never part of the source release
+*.wav
+*.mp3
+*.mp4
+*.vtt
+*.srt
+*.zip
+*.7z
+*.exe
+*.dll
+*.pyd
+# Python/build/editor files
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+release/
+.validation/
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

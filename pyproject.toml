@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asmr-player-desktop"
+version = "0.1.0"
+description = "Windows project-based audio/video player with floating VTT subtitles and artwork"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = {text = "GPL-3.0-or-later"}
+authors = [{name = "ASMR Player contributors"}]
+keywords = ["asmr", "audio", "video", "vtt", "subtitles", "windows"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Multimedia :: Sound/Audio :: Players",
+]
+dependencies = ["Pillow>=10.4,<13", "miniaudio>=1.71,<2", "ffpyplayer>=4.5.4,<5"]
+
+[tool.setuptools.packages.find]
+include = ["asmr_player*"]
+
+[tool.setuptools.package-data]
+asmr_player = ["locales/*.json"]
