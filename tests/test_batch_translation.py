@@ -9,10 +9,10 @@ from asmr_player.subtitles import parse_vtt
 
 class Client:
     def __init__(self, fail=False): self.calls=[]; self.fail=fail
-    def translate(self,text,engine,source,cancelled):
-        self.calls.append((text,engine,source))
+    def translate(self,text,engine,source,cancelled,target='zh'):
+        self.calls.append((text,engine,source,target))
         if self.fail: raise RuntimeError('provider offline')
-        return '你好，欢迎回来。'
+        return {'zh':'你好，欢迎回来。','en':'Welcome back.','ja':'こんにちは。'}[target]
 
 
 class BatchTests(unittest.TestCase):
@@ -65,3 +65,21 @@ class BatchTests(unittest.TestCase):
             state=run_japanese_batch(root,Path(temp)/'data',Client(fail=True))
             self.assertEqual(state['phase'],'paused-error')
             self.assertEqual((state['done'],state['failed']),(3,3))
+
+
+class BatchTargetTests(unittest.TestCase):
+    def test_batch_target_and_generated_sidecars(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp);library=base/'library';folder=library/'【日文版】Test';folder.mkdir(parents=True)
+            raw='WEBVTT\n\n00:00.000 --> 00:01.000\nこんにちは。'
+            original=folder/'01.vtt';original.write_text(raw,encoding='utf-8')
+            for lang in ('zh','en','ja'):(folder/('02.'+lang+'.vtt')).write_text(raw,encoding='utf-8')
+            client=Client()
+            state=run_japanese_batch(library,base/'data',client,target='en')
+            self.assertEqual((state['total'],state['failed'],state['target']),(1,0,'en'))
+            self.assertEqual(client.calls[0][3],'en')
+            cues=parse_vtt(raw)
+            self.assertEqual(cached_document(original,cues,base/'data','google','ja',target='en')[0].text,'Welcome back.')
+            same=Client(fail=True)
+            state=run_japanese_batch(library,base/'data',same,target='ja')
+            self.assertEqual(state['failed'],0);self.assertFalse(same.calls)

@@ -21,10 +21,13 @@ _original_parse = APITranslate.parse
 
 def local_parse(self, request):
     source = request.query.get('source', 'auto')
-    if source not in ('auto', 'ja', 'en', 'ko'):
+    if source not in ('auto', 'ja', 'en', 'ko', 'zh'):
         raise ValueError('unsupported subtitle source language')
+    target = request.query.get('target', 'zh')
+    if target not in ('zh','ja','en'):
+        raise ValueError('unsupported subtitle target language')
     globalconfig['srclang4'] = source
-    globalconfig['tgtlang4'] = 'zh'
+    globalconfig['tgtlang4'] = target
     return _original_parse(self, request)
 
 

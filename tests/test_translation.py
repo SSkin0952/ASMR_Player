@@ -38,3 +38,30 @@ class TranslationTests(unittest.TestCase):
             translated.write_text(normalized.replace('01.500', '02.500'), encoding='utf-8')
             with self.assertRaises(ValueError): import_translation(translated)
             self.assertFalse(result.exists())
+
+
+class TargetSidecarTests(unittest.TestCase):
+    def test_sidecars_follow_selected_language(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);audio=root/'track.wav';original=root/'track.vtt'
+            for name in ('track.vtt','track.zh.vtt','track.ja.vtt','track.en.vtt','luna_track.vtt'):
+                (root/name).write_text('WEBVTT',encoding='utf-8')
+            for target in ('zh','ja','en'):
+                self.assertEqual(subtitle_for(audio,target=target).name,'track.'+target+'.vtt')
+            (root/'track.en.vtt').unlink()
+            self.assertEqual(subtitle_for(audio,target='en'),original)
+
+
+class ManualTargetTests(unittest.TestCase):
+    def test_manual_job_remembers_its_target_language(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);source=root/'track.vtt'
+            raw='WEBVTT\n\n00:00.000 --> 00:01.000\n你好。'
+            source.write_text(raw,encoding='utf-8')
+            for language,text in [('ja','こんにちは。'),('en','Hello.')]:
+                prepared=prepare_vtt(source,root/'jobs',target=language)
+                output=prepared.with_name('luna_'+prepared.name)
+                output.write_text(prepared.read_text(encoding='utf-8').replace('你好。',text),encoding='utf-8')
+                imported=import_translation(output)
+                self.assertEqual(imported.name,'track.'+language+'.vtt')
+            self.assertEqual(source.read_text(encoding='utf-8'),raw)

@@ -9,8 +9,9 @@ from .auto_translate import translate_document, TranslationCancelled
 from .subtitles import parse_vtt
 
 
-def translated_sidecar(path):
-    names = {(path.stem + '.zh.vtt').casefold(), ('luna_' + path.name).casefold()}
+def translated_sidecar(path,target='zh'):
+    names = {(path.stem + '.'+target+'.vtt').casefold()}
+    if target=='zh':names.add(('luna_' + path.name).casefold())
     return next((p for p in entries(path.parent) if p.is_file() and p.name.casefold() in names), None)
 
 
@@ -30,7 +31,7 @@ def find_japanese_vtts(library, cancelled=lambda:False, on_scan=lambda *args:Non
             folders=[]
             for p in children:
                 if p.is_dir(): folders.append(p)
-                elif p.is_file() and p.suffix.lower()=='.vtt' and not p.name.lower().endswith('.zh.vtt') and not p.name.lower().startswith('luna_'):
+                elif p.is_file() and p.suffix.lower()=='.vtt' and not p.name.lower().endswith(('.zh.vtt','.ja.vtt','.en.vtt')) and not p.name.lower().startswith('luna_'):
                     files.append(p)
             stack.extend(reversed(folders))
     return projects, files, errors
@@ -40,20 +41,20 @@ class BackgroundClient:
     def __init__(self, client, busy, cancelled):
         self.client, self.busy, self.cancelled = client, busy, cancelled
 
-    def translate(self, text, engine, source, cancelled):
+    def translate(self, text, engine, source, cancelled, target='zh'):
         while self.busy():
             if cancelled() or self.cancelled(): raise TranslationCancelled()
             time.sleep(0.1)
         if cancelled() or self.cancelled(): raise TranslationCancelled()
-        return self.client.translate(text,engine,source,cancelled)
+        return self.client.translate(text,engine,source,cancelled,target=target)
 
 
 def run_japanese_batch(library, data_home, client, engine='google', cancelled=lambda:False,
-                       on_event=lambda state:None, foreground_busy=lambda:False):
+                       on_event=lambda state:None, foreground_busy=lambda:False, target='zh'):
     root = Path(library).resolve()
-    state = {'library':str(root), 'engine':engine, 'phase':'scanning', 'projects':0,
+    state = {'library':str(root), 'engine':engine, 'target':target, 'phase':'scanning', 'projects':0,
              'total':0,'done':0,'failed':0,'skipped':0,'cues_done':0,'cues_total':0,'current':'','errors':[]}
-    report = Path(data_home)/'japanese-batches'/(hashlib.sha256(str(root).casefold().encode()).hexdigest()+'.json')
+    report = Path(data_home)/'japanese-batches'/(hashlib.sha256((str(root).casefold()+'|'+target).encode()).hexdigest()+'.json')
     def emit(): on_event(dict(state))
     def save():
         report.parent.mkdir(parents=True,exist_ok=True)
@@ -73,7 +74,7 @@ def run_japanese_batch(library, data_home, client, engine='google', cancelled=la
             if cancelled(): raise TranslationCancelled()
             state.update(current=str(path.relative_to(root)),cues_done=0,cues_total=0)
             try:
-                if translated_sidecar(path):
+                if translated_sidecar(path,target):
                     state['skipped']+=1
                 else:
                     cues=parse_vtt(path.read_text(encoding='utf-8-sig'))
@@ -81,7 +82,7 @@ def run_japanese_batch(library, data_home, client, engine='google', cancelled=la
                     def update(updates,done,total,finished):
                         state.update(cues_done=done,cues_total=total)
                         emit()
-                    translate_document(path,cues,data_home,proxy,engine,'ja',cancelled,update)
+                    translate_document(path,cues,data_home,proxy,engine,'ja',cancelled,update,target=target)
                 consecutive_errors=0
             except TranslationCancelled:
                 raise

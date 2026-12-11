@@ -10,21 +10,23 @@ def vtt_time(ms):
     return f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}.{milliseconds:03}'
 
 
-def prepare_vtt(source, jobs_home):
+def prepare_vtt(source, jobs_home, target='zh'):
+    if target not in ('zh','ja','en'):raise ValueError('Unsupported target language')
     source = Path(source).resolve()
     raw = source.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     cues = parse_vtt(raw.decode('utf-8-sig'))
     if not cues:
         raise ValueError('VTT 中没有有效字幕')
-    key = hashlib.sha256((str(source) + digest).encode('utf-8')).hexdigest()[:20]
+    key = hashlib.sha256((str(source) + digest + ('' if target=='zh' else '|'+target)).encode('utf-8')).hexdigest()[:20]
     job = Path(jobs_home) / key
     job.mkdir(parents=True, exist_ok=True)
+    target_language=target
     target = job / source.name
     blocks = [f'{vtt_time(c.start)} --> {vtt_time(c.end)}\n' + ' '.join(c.text.split()) for c in cues]
     # No trailing blank block: matches Luna parsevtt's three-lines-per-cue reader.
     target.write_text('WEBVTT\n\n' + '\n\n'.join(blocks) + '\n', encoding='utf-8')
-    (job / 'job.json').write_text(json.dumps({'source': str(source), 'sha256': digest}, ensure_ascii=False), encoding='utf-8')
+    (job / 'job.json').write_text(json.dumps({'source': str(source), 'sha256': digest,'target':target_language}, ensure_ascii=False), encoding='utf-8')
     return target
 
 
@@ -42,7 +44,9 @@ def import_translation(translated):
     output = parse_vtt(text)
     if [(c.start, c.end) for c in original] != [(c.start, c.end) for c in output]:
         raise ValueError('译文字幕数量或时间轴与原文不一致，未导入')
-    target = source.with_name(source.stem + '.zh.vtt')
+    language=info.get('target','zh')
+    if language not in ('zh','ja','en'):raise ValueError('Unsupported target language')
+    target = source.with_name(source.stem + '.'+language+'.vtt')
     # Never overwrite the original or an existing translation.
     with target.open('x', encoding='utf-8') as file:
         file.write(text)

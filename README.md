@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · **English** · [日本語](README.ja.md)
 
-A Windows desktop media library for folder-based audio projects, floating VTT subtitles, optional Chinese translation and fullscreen artwork. The interface switches live between **Chinese, English and Japanese**.
+A Windows desktop media library for folder-based audio projects, floating VTT subtitles, optional subtitle translation and fullscreen artwork. The interface switches live between **Chinese, English and Japanese**.
 
 ## Features
 
@@ -11,7 +11,7 @@ A Windows desktop media library for folder-based audio projects, floating VTT su
 - Show draggable, always-on-top VTT subtitles while the player is in the background or minimized. Customize font/size and toggle with `Ctrl+Alt+S`.
 - Play MP4 inside the player. External and embedded subtitles are disabled during video playback; audio subtitle preferences return afterward.
 - Display project artwork during audio playback; enter/exit image-only fullscreen, change the background, and retain floating subtitles above it.
-- Optionally translate foreign VTT text into **Simplified Chinese** through a separate LunaTranslator process. Reuse local translations and pretranslate projects prefixed `【日文版】`.
+- Optionally translate foreign VTT text into the **selected interface language (Chinese, Japanese or English)** through a separate LunaTranslator process. Reuse local translations and pretranslate projects prefixed `【日文版】`.
 - Cache library information and thumbnails, remember playback position and keep original media/subtitles unchanged.
 
 ## Requirements
@@ -39,7 +39,7 @@ python -m venv .venv
 .venv\Scripts\python.exe run.py
 ```
 
-Select the language using the top-right language button. The selection is saved, and switching does not restart playback. Filenames, paths and subtitle payloads are never translated by the UI language switch.
+Select the language using the top-right language button. The selection is saved, and switching does not restart playback. Filenames and paths stay unchanged. When automatic translation is enabled, subtitles are translated into the selected interface language without changing their source files.
 
 ## Library layout
 
@@ -60,7 +60,7 @@ Library/
 
 Choose **Library folder → Browse**. Enter a project, then a media folder to start playback. Autoplay continues within that folder and stops at its end. Filesystem links and reparse points are not traversed.
 
-The player matches `track.vtt` and `track.wav.vtt` / `track.mp3.vtt`. Existing `.zh.vtt` and `luna_*.vtt` translations take priority. VTT must be UTF-8; text/timing are displayed, while rich positioning/styling is ignored.
+The player matches `track.vtt` and `track.wav.vtt` / `track.mp3.vtt`. Matching `.zh.vtt`, `.ja.vtt` or `.en.vtt` translations take priority for the selected language; legacy `luna_*.vtt` files are Chinese-only. VTT must be UTF-8; text/timing are displayed, while rich positioning/styling is ignored.
 
 ## Artwork and shortcuts
 
@@ -84,13 +84,13 @@ Inside a project, use **Cover** for its library cover or **Background** for an i
 
 The installer downloads the official [LunaTranslator](https://github.com/HIllya51/LunaTranslator) Windows archive into ignored `tools/`, records its SHA-256, and preserves the official program files. Translation uses a separate loopback-only service on `127.0.0.1:22333` and a user extension.
 
-Enable **Auto-translate subtitles**, select Google or Bing, and choose the source language if automatic script detection is ambiguous. Translation always targets Simplified Chinese, independently of the interface language. Until a cue is ready, or if a provider fails, the original remains visible. Provider availability/rate limits can change.
+Enable **Auto-translate subtitles**, select Google or Bing, and choose the source language if automatic script detection is ambiguous. The translation target follows the interface language: Chinese → Simplified Chinese, Japanese → Japanese, English → English. Switching languages cancels old subtitle work and loads the matching cache; cues already in the target language remain unchanged. Until a cue is ready, or if a provider fails, the original remains visible. Provider availability/rate limits can change.
 
 Tagged `【日文版】` projects are recursively scanned for VTT and pretranslated as Japanese. Projects without VTT are skipped; pause/resume is available. TXT/PDF scripts and audio transcription are not part of this workflow. See [translation details](docs/TRANSLATION.md).
 
 ## Local data and privacy
 
-`data/` stores settings, library indexes, thumbnails, custom artwork choices and translation caches. It is ignored by Git. The source archive excludes local paths, media, downloaded tools and runtime caches. Optional manual VTT import creates a separate Chinese subtitle without overwriting the original.
+`data/` stores settings, library indexes, thumbnails, custom artwork choices and translation caches. It is ignored by Git. The source archive excludes local paths, media, downloaded tools and runtime caches. Optional manual VTT import creates a separate subtitle for the job’s selected language without overwriting the original.
 
 ## Development
 

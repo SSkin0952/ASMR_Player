@@ -22,7 +22,7 @@ def prepare():
     if not paths: return
     completed, errors = [], []
     for path in paths:
-        try: completed.append(prepare_vtt(path, HOME / 'data/vtt-jobs'))
+        try: completed.append(prepare_vtt(path, HOME / 'data/vtt-jobs',target={'zh_CN':'zh','ja':'ja','en':'en'}[locale.language]))
         except Exception as exc: errors.append(f'{Path(path).name}: {exc}')
     if completed: os.startfile(str((HOME / 'data/vtt-jobs').resolve()))
     messagebox.showinfo('兼容副本', f'已准备 {len(completed)} 个文件。\n在任务文件夹中选择 VTT 交给 Luna 的文件翻译。\n译文完成后点“导入译文”。\n' + '\n'.join(errors), parent=root)
@@ -40,6 +40,7 @@ def apply():
 
 tk.Label(root, text='VTT 翻译辅助', bg='#11151d', fg='#edf1f5', font=('Microsoft YaHei UI', 18, 'bold')).pack(pady=(20, 10))
 tk.Label(root, text='① 选取字幕生成单行兼容副本 → ② 在 Luna 中翻译 → ③ 导入译文\n只处理你选取的文件；原 VTT 与时间轴保留，不覆盖已有译文。', bg='#11151d', fg='#93a2b7', font=('Microsoft YaHei UI', 10)).pack(pady=10)
+tk.Label(root,text=locale.tr('翻译目标：{0}').format({'zh_CN':'中文','ja':'日本語','en':'English'}[locale.language]),bg='#11151d',fg='#edf1f5').pack()
 row=tk.Frame(root,bg='#11151d');row.pack(pady=15)
 for text, action in [('准备兼容 VTT', prepare), ('导入译文', apply)]:
     tk.Button(row,text=text,command=action,bg='#f5b39b',fg='#2b211e',relief='flat',padx=22,pady=10,font=('Microsoft YaHei UI',10)).pack(side='left',padx=10)

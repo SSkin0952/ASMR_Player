@@ -9,7 +9,7 @@ from asmr_player.app import App
 
 class Client:
     def __init__(self): self.calls=[]
-    def translate(self,text,engine,source,cancelled):
+    def translate(self,text,engine,source,cancelled,target='zh'):
         self.calls.append((text,source));return '你好，欢迎回来。'
     def close(self): pass
 
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as temp:
     app.auto_translate_enabled.set(False)
     app.tracks=[audio];app.play_track(0)
     assert app.caption.cues[0].text=='你好，欢迎回来。'
-    assert '中文缓存' in app.translation_status.get()
+    assert '目标语言缓存' in app.translation_status.get()
     assert source.read_text(encoding='utf-8')==raw
     app.close()
 print('PASS: auto batch on library import, nested VTT, prefix forces Japanese, no-VTT skip, cached Chinese preferred even with live translation off')

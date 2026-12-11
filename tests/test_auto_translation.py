@@ -11,7 +11,7 @@ class StubClient:
         self.calls = []
         self.fail = fail
 
-    def translate(self, text, engine, source, cancelled):
+    def translate(self, text, engine, source, cancelled, target='zh'):
         self.calls.append(text)
         if self.fail: raise RuntimeError('offline')
         return {'Hello there.': '你好。', 'Good night.': '晚安。'}.get(text, '中文译文')
@@ -114,3 +114,43 @@ class AutoTranslationTests(unittest.TestCase):
             client=StubClient(fail=True)
             self.assertIsNone(translate_document(source,cues,root/'data',client,'google'))
             self.assertEqual(client.calls,[])
+
+
+class TargetLanguageTests(unittest.TestCase):
+    def test_matching_language_and_explicit_source(self):
+        zh=parse_vtt('WEBVTT\n\n00:00.000 --> 00:01.000\n你好。')
+        en=parse_vtt('WEBVTT\n\n00:00.000 --> 00:01.000\nGood night.')
+        ja=parse_vtt('WEBVTT\n\n00:00.000 --> 00:01.000\nこんにちは。')
+        self.assertEqual(foreign_indexes(zh,target='en'),[0])
+        self.assertEqual(foreign_indexes(en,target='en'),[])
+        self.assertEqual(foreign_indexes(ja,target='ja'),[])
+        self.assertEqual(foreign_indexes(zh,source='ja',target='ja'),[])
+
+    def test_target_caches_are_isolated_and_original_retained(self):
+        from asmr_player.auto_translate import cached_document
+        class Client:
+            def __init__(self):self.calls=[]
+            def translate(self,text,engine,source,cancelled,target='zh'):
+                self.calls.append(target);return {'zh':'晚安。','ja':'おやすみ。'}[target]
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);path=root/'track.vtt'
+            raw='WEBVTT\n\n00:00.000 --> 00:01.000\nGood night.'
+            path.write_text(raw,encoding='utf-8');cues=parse_vtt(raw);client=Client()
+            zh=translate_document(path,cues,root/'data',client,'google',target='zh')
+            ja=translate_document(path,cues,root/'data',client,'google',target='ja')
+            self.assertNotEqual(zh,ja);self.assertEqual(client.calls,['zh','ja'])
+            for target,text in [('zh','晚安。'),('ja','おやすみ。')]:
+                self.assertEqual(cached_document(path,cues,root/'data','google',target=target)[0].text,text)
+                translate_document(path,cues,root/'data',client,'google',target=target)
+            self.assertEqual(client.calls,['zh','ja'])
+            self.assertEqual(path.read_text(encoding='utf-8'),raw)
+
+    def test_client_sends_target_and_source(self):
+        from unittest.mock import Mock
+        from urllib.parse import parse_qs,urlsplit
+        with tempfile.TemporaryDirectory() as temp:
+            client=LunaClient(temp,temp);client.ensure_started=Mock()
+            client.request=Mock(return_value={'result':'Hello'})
+            self.assertEqual(client.translate('你好','google','zh',target='en'),'Hello')
+            query=parse_qs(urlsplit(client.request.call_args.args[0]).query)
+            self.assertEqual(query['target'],['en']);self.assertEqual(query['source'],['zh'])

@@ -164,5 +164,18 @@
   "① 选取字幕生成单行兼容副本 → ② 在 Luna 中翻译 → ③ 导入译文\n只处理你选取的文件；原 VTT 与时间轴保留，不覆盖已有译文。": "1. Prepare compatible VTT copies → 2. Translate with Luna → 3. Import translations\nOnly selected files are processed. Original VTT, timing and existing translations are retained.",
   "准备兼容 VTT": "Prepare VTT copies",
   "导入译文": "Import translation",
-  "VTT 字幕": "VTT subtitles"
+  "VTT 字幕": "VTT subtitles",
+  "自动翻译 → {0}": "Auto-translate → {0}",
+  "中文": "Chinese",
+  "字幕将按界面语言翻译 · 译文保存在本地缓存": "Subtitles follow UI language · Cached locally",
+  "已载入所选语言的现有译文": "Loaded existing translation for selected language",
+  "已优先载入日文项目的目标语言缓存": "Loaded Japanese project cache for target language",
+  "已优先载入目标语言缓存": "Loaded cached translation for target language",
+  "字幕已是所选语言 · 直接显示": "Subtitles match selected language · Showing original",
+  "正在准备字幕翻译 · 0/{0}": "Preparing subtitle translation · 0/{0}",
+  "字幕翻译已就绪 · {0} 条 · 已缓存": "Subtitle translation ready · {0} cues · Cached",
+  "字幕翻译 {0}/{1} · 未完成处暂显原文": "Subtitles {0}/{1} · Original shown until ready",
+  "已重新载入字幕 · 优先使用所选语言译文": "Reloaded subtitles · Selected-language translation preferred",
+  "翻译目标：{0}": "Translation target: {0}",
+  "LunaTranslator：翻译目标 {0}；选择文件翻译中的 VTT，完成后点“重载字幕”。": "LunaTranslator target: {0}. Translate the VTT file, then reload subtitles."
 }

@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory() as temp,ExitStack() as cleanup:
     audio.with_suffix('.vtt').write_text('WEBVTT\n\n00:00.000 --> 00:30.000\n播放\n',encoding='utf-8')
     Image.new('RGB',(100,100),'blue').save(project/'播放.png')
     root=tk.Tk();app=App(root,base/'settings.json');cleanup.callback(lambda:close(app))
+    app.auto_translate_enabled.set(False)
     app.change_language('en');pump(root)
     assert app.track_title.get()=='Nothing playing'
     assert app.folder_title.get()=='Select a project'

@@ -15,7 +15,7 @@ from .translation import vtt_time
 from .luna_adapter import ADAPTER_SOURCE
 
 ENGINES = {'Google': 'google', 'Bing': 'bing'}
-SOURCES = {'自动检测': 'auto', '日语': 'ja', '英语': 'en', '韩语': 'ko'}
+SOURCES = {'自动检测': 'auto', '日语': 'ja', '英语': 'en', '韩语': 'ko', '中文': 'zh'}
 KANA = re.compile(r'[\u3040-\u30ff\uff66-\uff9f]')
 HANGUL = re.compile(r'[\uac00-\ud7af\u1100-\u11ff]')
 HAN = re.compile(r'[\u3400-\u9fff]')
@@ -26,12 +26,24 @@ class TranslationCancelled(Exception):
     pass
 
 
-def foreign_indexes(cues, source='auto'):
+def foreign_indexes(cues, source='auto', target='zh'):
+    if target not in ('zh','ja','en'):raise ValueError('Unsupported subtitle target language')
+    if source == target:return []
     if source != 'auto':
         return [i for i, c in enumerate(cues) if any(ch.isalpha() for ch in c.text)]
     joined = ' '.join(c.text for c in cues)
     japanese = bool(KANA.search(joined))
     korean = bool(HANGUL.search(joined))
+    if target != 'zh':
+        result=[]
+        for i,cue in enumerate(cues):
+            text=cue.text
+            if not any(ch.isalpha() for ch in text):continue
+            detected=('ja' if KANA.search(text) or (HAN.search(text) and japanese) else
+                      'ko' if HANGUL.search(text) else 'zh' if HAN.search(text) else
+                      'en' if LATIN.search(text) else 'other')
+            if detected!=target:result.append(i)
+        return result
     result = []
     for i, cue in enumerate(cues):
         text = cue.text
@@ -109,12 +121,12 @@ class LunaClient:
             self.stopped.wait(0.3)
         raise RuntimeError('Luna 本地服务启动超时，可稍后重试翻译')
 
-    def translate(self, text, engine, source='auto', cancelled=lambda: False):
+    def translate(self, text, engine, source='auto', cancelled=lambda: False, target='zh'):
         # Keep requests serial: Luna's language configuration is shared internally.
         with self.lock:
             self.ensure_started(cancelled)
             if cancelled() or self.stopped.is_set(): raise TranslationCancelled()
-            query = urllib.parse.urlencode({'id': engine, 'text': text, 'source': source})
+            query = urllib.parse.urlencode({'id': engine, 'text': text, 'source': source, 'target': target})
             response = self.request('/api/translate?' + query, 35)
             if not isinstance(response, dict) or response.get('error'):
                 raise RuntimeError(str(response.get('error', 'Luna 接口响应无效')) if isinstance(response, dict) else 'Luna 接口响应无效')
@@ -133,12 +145,17 @@ class LunaClient:
                 pass
 
 
-def cached_document(source_path, cues, data_home, engine, source='auto'):
+def document_digest(raw,engine,source,target):
+    prefix=b'asmr-luna-v1' if target=='zh' else b'asmr-luna-v2|'+target.encode()+b'|'
+    return hashlib.sha256(prefix+engine.encode()+source.encode()+raw).hexdigest()
+
+
+def cached_document(source_path, cues, data_home, engine, source='auto', target='zh'):
     try:
         raw = Path(source_path).read_bytes()
         if parse_vtt(raw.decode('utf-8-sig')) != list(cues): return None
-        digest = hashlib.sha256(b'asmr-luna-v1' + engine.encode() + source.encode() + raw).hexdigest()
-        path = Path(data_home) / 'subtitle-translations' / (digest + '.zh.vtt')
+        digest = document_digest(raw,engine,source,target)
+        path = Path(data_home) / 'subtitle-translations' / (digest + '.'+target+'.vtt')
         translated = parse_vtt(path.read_text(encoding='utf-8'))
         if [(c.start,c.end) for c in translated] != [(c.start,c.end) for c in cues]: return None
         return translated
@@ -147,19 +164,19 @@ def cached_document(source_path, cues, data_home, engine, source='auto'):
 
 
 def translate_document(source_path, cues, data_home, client, engine, source='auto',
-                       cancelled=lambda: False, on_update=lambda *args: None, position=lambda: 0):
+                       cancelled=lambda: False, on_update=lambda *args: None, position=lambda: 0, target='zh'):
     original = list(cues)
-    indexes = foreign_indexes(original, source)
+    indexes = foreign_indexes(original, source, target)
     if not indexes:
         on_update([], 0, 0, True)
         return None
     raw = Path(source_path).read_bytes()
     if parse_vtt(raw.decode('utf-8-sig')) != original:
         raise RuntimeError('原字幕已变化，请重新载入字幕')
-    digest = hashlib.sha256(b'asmr-luna-v1' + engine.encode() + source.encode() + raw).hexdigest()
+    digest = document_digest(raw,engine,source,target)
     folder = Path(data_home) / 'subtitle-translations'
     folder.mkdir(parents=True, exist_ok=True)
-    full_cache = folder / (digest + '.zh.vtt')
+    full_cache = folder / (digest + '.'+target+'.vtt')
     try:
         cached = parse_vtt(full_cache.read_text(encoding='utf-8'))
         if [(c.start, c.end) for c in cached] == [(c.start, c.end) for c in original]:
@@ -177,7 +194,7 @@ def translate_document(source_path, cues, data_home, client, engine, source='aut
         result = list(original)
         for index in indexes:
             text = original[index].text
-            key = hashlib.sha256(('luna-v1|' + engine + '|' + source + '|zh|' + text).encode('utf-8')).hexdigest()
+            key = hashlib.sha256(('luna-v1|' + engine + '|' + source + '|' + target + '|' + text).encode('utf-8')).hexdigest()
             keys[index] = key
             row = db.execute('SELECT text FROM translations WHERE key=?', (key,)).fetchone()
             if row:
@@ -194,7 +211,7 @@ def translate_document(source_path, cues, data_home, client, engine, source='aut
             index = next((i for i in pending if original[i].end > now), pending[0])
             # A repeated line may have been cached by an earlier cue in this file.
             row = db.execute('SELECT text FROM translations WHERE key=?', (keys[index],)).fetchone()
-            text = row[0] if row else client.translate(original[index].text, engine, source, cancelled)
+            text = row[0] if row else client.translate(original[index].text, engine, source, cancelled, target=target)
             if not row:
                 db.execute('INSERT OR REPLACE INTO translations VALUES (?, ?)', (keys[index], text))
                 db.commit()  # Interrupted files resume using every completed cue.

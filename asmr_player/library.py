@@ -93,11 +93,11 @@ def scan_projects(directory, progress=None, cancelled=lambda: False):
     return projects, warnings
 
 
-def subtitle_for(audio, prefer_translation=True):
+def subtitle_for(audio, prefer_translation=True, target='zh'):
     audio = Path(audio)
     originals = [audio.with_suffix('.vtt').name, audio.name + '.vtt']
-    translated = [audio.stem + '.zh.vtt', audio.name + '.zh.vtt']
-    translated += ['luna_' + name for name in originals]
+    translated = [audio.stem + '.'+target+'.vtt', audio.name + '.'+target+'.vtt']
+    if target=='zh':translated += ['luna_' + name for name in originals]
     names = translated + originals if prefer_translation else originals
     files = {p.name.casefold(): p for p in entries(audio.parent)
              if p.is_file() and p.suffix.lower() == '.vtt'}

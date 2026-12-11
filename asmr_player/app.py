@@ -106,7 +106,7 @@ class App:
         self.batch_auto = tk.BooleanVar(value=self.settings.get('batch_auto_japanese', True))
         self.translation_engine = tk.StringVar(value=self.settings.get('translation_engine', 'Google'))
         self.translation_source = ChoiceVar(master=root,value=self.settings.get('translation_source', '自动检测'))
-        self.translation_status = UIStringVar(master=root,value='非中文字幕将自动翻译 · 译文保存在本地缓存')
+        self.translation_status = UIStringVar(master=root,value='字幕将按界面语言翻译 · 译文保存在本地缓存')
         self.overlay_enabled = tk.BooleanVar(value=self.settings.get('overlay', True))
         self.picture_enabled=tk.BooleanVar(value=self.settings.get('audio_picture_enabled',True))
         self.picture_fill=tk.BooleanVar(value=self.settings.get('audio_picture_fill',False))
@@ -195,7 +195,8 @@ class App:
         self.button(subtitle_tools, '字幕居中', self.center_subtitles).pack(side='left', padx=10)
         ttk.Label(subtitle_tools, text='Ctrl+Alt+S 显隐 · 字幕右键可隐藏', style='Muted.TLabel').pack(side='left', padx=4)
         translation_tools = ttk.Frame(self.root); translation_tools.pack(fill='x', padx=24, pady=(0, 10))
-        ttk.Checkbutton(translation_tools, text='自动翻译非中文字幕', variable=self.auto_translate_enabled).pack(side='left')
+        self.auto_translation_button=ttk.Checkbutton(translation_tools,text='自动翻译 → '+LANGUAGES[self.locale.language],variable=self.auto_translate_enabled)
+        self.auto_translation_button.pack(side='left')
         ttk.Label(translation_tools, text='引擎', style='Muted.TLabel').pack(side='left', padx=(12, 5))
         ttk.Combobox(translation_tools, textvariable=self.translation_engine, values=list(ENGINES), state='readonly', width=8).pack(side='left')
         ttk.Label(translation_tools, text='原文', style='Muted.TLabel').pack(side='left', padx=(12, 5))
@@ -300,9 +301,17 @@ class App:
         try:self.language_menu.tk_popup(self.language_button.winfo_rootx(),self.language_button.winfo_rooty()+self.language_button.winfo_height())
         finally:self.language_menu.grab_release()
 
+    def subtitle_target(self):
+        return {'zh_CN':'zh','ja':'ja','en':'en'}[self.locale.language]
+
     def change_language(self,language):
+        previous=self.locale.language
         self.locale.switch(language)
         self.ui_language_label.set(LANGUAGES[self.locale.language]+' ▾')
+        self.auto_translation_button.configure(text='自动翻译 → '+LANGUAGES[self.locale.language])
+        if previous!=self.locale.language:
+            if self.current:self.read_subtitles(self.current)
+            if self.batch_auto.get():self.start_batch(self.library_path.get())
         if self.current is None:self.track_title.set(self.locale.tr('尚未播放'))
         if self.project is None:self.folder_title.set(self.locale.tr('选择一个项目'))
         if not self.audio.opened:self.caption_label.configure(text=self.locale.tr(self.subtitle_note))
@@ -473,12 +482,13 @@ class App:
         self.batch_button.configure(text='暂停预翻译')
         engine = ENGINES.get(self.translation_engine.get(), 'google')
         self.batch_engine = engine
+        target=self.subtitle_target()
         def work():
             def update(state):
                 if not self.closed: self.events.put(('batch-progress',token,state))
             try:
                 run_japanese_batch(directory,self.settings_path.parent,self.translator,engine,
-                    lambda:cancel.is_set() or self.closed,update,lambda:self.foreground_translation_active)
+                    lambda:cancel.is_set() or self.closed,update,lambda:self.foreground_translation_active,target=target)
             except Exception as exc:
                 update({'phase':'error','total':0,'done':0,'failed':1,'errors':[{'error':str(exc)}]})
         threading.Thread(target=work,daemon=True).start()
@@ -780,7 +790,8 @@ class App:
         self.subtitle_note = '此音频没有对应 VTT 字幕'
         self.translation_status.set('自动翻译已关闭' if not self.auto_translate_enabled.get() else '正在检查字幕语言…')
         try:
-            subtitle = subtitle_for(path)
+            target=self.subtitle_target()
+            subtitle = subtitle_for(path,target=target)
             if not subtitle:
                 self.translation_status.set('没有可翻译的字幕'); return
             cues = parse_vtt(subtitle.read_text(encoding='utf-8-sig'))
@@ -789,22 +800,22 @@ class App:
             if not cues:
                 self.translation_status.set('字幕中没有有效内容'); return
             name = subtitle.name.casefold()
-            if name.startswith('luna_') or name.endswith('.zh.vtt'):
-                self.translation_status.set('已载入现有中文译文'); return
+            if (target=='zh' and name.startswith('luna_')) or name.endswith('.'+target+'.vtt'):
+                self.translation_status.set('已载入所选语言的现有译文'); return
             engine = ENGINES.get(self.translation_engine.get(), 'google')
             marked = is_japanese_project(path,self.library_path.get())
             source = 'ja' if marked else SOURCES.get(self.translation_source.get(), 'auto')
-            cached = cached_document(subtitle,cues,self.settings_path.parent,engine,source)
+            cached = cached_document(subtitle,cues,self.settings_path.parent,engine,source,target=target)
             if cached is not None:
                 self.caption=Subtitles(cached)
-                self.translation_status.set('已优先载入日文项目的中文缓存' if marked else '已优先载入中文缓存')
+                self.translation_status.set('已优先载入日文项目的目标语言缓存' if marked else '已优先载入目标语言缓存')
                 return
             if not self.auto_translate_enabled.get(): return
-            indexes = foreign_indexes(cues, source)
+            indexes = foreign_indexes(cues, source,target)
             if not indexes:
-                self.translation_status.set('检测为中文字幕 · 直接显示'); return
+                self.translation_status.set('字幕已是所选语言 · 直接显示'); return
             self.foreground_translation_active = True
-            self.translation_status.set(f'正在准备中文翻译 · 0/{len(indexes)}')
+            self.translation_status.set(f'正在准备字幕翻译 · 0/{len(indexes)}')
             def translate():
                 def update(updates, done, total, finished):
                     if not cancel.is_set() and not self.closed:
@@ -812,7 +823,7 @@ class App:
                 try:
                     translate_document(subtitle, cues, self.settings_path.parent, self.translator,
                         engine, source, lambda: cancel.is_set() or self.closed, update,
-                        lambda: self.translation_position)
+                        lambda: self.translation_position,target=target)
                 except TranslationCancelled:
                     pass
                 except Exception as exc:
@@ -839,23 +850,32 @@ class App:
             self.caption = Subtitles(cues)
         if finished:
             self.foreground_translation_active = False
-            self.translation_status.set(f'中文翻译已就绪 · {total} 条 · 已缓存')
+            self.translation_status.set(f'字幕翻译已就绪 · {total} 条 · 已缓存')
         else:
-            self.translation_status.set(f'中文翻译 {done}/{total} · 未完成处暂显原文')
+            self.translation_status.set(f'字幕翻译 {done}/{total} · 未完成处暂显原文')
 
     def reload_subtitles(self):
         if not self.current:
             self.status.set('请先播放一集音频。'); return
         self.read_subtitles(self.current)
-        self.status.set(self.subtitle_note or '已重新载入字幕 · 优先使用中文译文')
+        self.status.set(self.subtitle_note or '已重新载入字幕 · 优先使用所选语言译文')
 
     def open_translator(self):
         executable = HOME / 'tools/LunaTranslator-Windows/LunaTranslator_x64/LunaTranslator.exe'
         if not executable.is_file():
             messagebox.showerror('VTT 翻译', '未找到 LunaTranslator，请检查 tools 目录。', parent=self.root); return
         try:
-            subprocess.Popen([str(executable)], cwd=str(executable.parent))
-            self.status.set('LunaTranslator：选择原文语言 → 简体中文，配置翻译引擎；核心设置 → 其他 → 文件翻译，选择 VTT。完成后点“重载字幕”。')
+            manual=self.settings_path.parent/'luna-manual'
+            manual.mkdir(parents=True,exist_ok=True)
+            config=manual/'config.json'
+            try:options=json.loads(config.read_text(encoding='utf-8'))
+            except (OSError,ValueError):
+                options=json.loads((executable.parent/'LunaTranslator/defaultconfig/config.json').read_text(encoding='utf-8'))
+            options.update(tgtlang4=self.subtitle_target(),languageuse2=self.subtitle_target())
+            options.setdefault('load_doc_or_log',[])
+            config.write_text(json.dumps(options,ensure_ascii=False),encoding='utf-8')
+            subprocess.Popen([str(executable),'--userconfig',str(manual.resolve())], cwd=str(executable.parent))
+            self.status.set(f'LunaTranslator：翻译目标 {LANGUAGES[self.locale.language]}；选择文件翻译中的 VTT，完成后点“重载字幕”。')
         except OSError as exc:
             messagebox.showerror('启动翻译工具失败', str(exc), parent=self.root)
 
