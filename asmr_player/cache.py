@@ -7,7 +7,7 @@ import time
 from .library import Project,entries
 
 MAX_AGE = 7 * 24 * 60 * 60
-VERSION = 5
+VERSION = 6
 
 
 def cache_file(home, directory):
@@ -19,7 +19,8 @@ def cache_file(home, directory):
 def save_index(home, directory, projects):
     root = Path(directory).resolve()
     records = [{'path': str(p.path.resolve().relative_to(root)),
-                'cover': str(p.cover.resolve().relative_to(root)) if p.cover else None}
+                'cover': str(p.cover.resolve().relative_to(root)) if p.cover else None,
+                'has_vtt': p.has_vtt}
                for p in projects]
     target = cache_file(home, root)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -49,7 +50,10 @@ def load_index(home, directory, now=None):
                     return None
                 cover = root / cover_relative
                 cover.relative_to(project)
-            result.append(Project(project, cover))
+            has_vtt = item['has_vtt']
+            if not isinstance(has_vtt, bool):
+                return None
+            result.append(Project(project, cover, has_vtt))
         # A rename can preserve a directory timestamp (especially on external
         # drives), so validate the actual project names as well as mtime.
         live={p.name.casefold() for p in entries(root) if p.is_dir()}

@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from .subtitles import Cue, parse_vtt
-from .translation import vtt_time
+from .translation import render_vtt
 from .luna_adapter import ADAPTER_SOURCE
 
 ENGINES = {'Google': 'google', 'Bing': 'bing'}
@@ -224,7 +224,7 @@ def translate_document(source_path, cues, data_home, client, engine, source='aut
         # A source edit during translation must not be presented as its current version.
         if Path(source_path).read_bytes() != raw:
             raise RuntimeError('原字幕已变化，请重新载入字幕')
-        text = 'WEBVTT\n\n' + '\n\n'.join(f'{vtt_time(c.start)} --> {vtt_time(c.end)}\n{c.text}' for c in result) + '\n'
+        text = render_vtt(result)
         temp = full_cache.with_suffix('.' + uuid.uuid4().hex + '.tmp')
         temp.write_text(text, encoding='utf-8')
         temp.replace(full_cache)

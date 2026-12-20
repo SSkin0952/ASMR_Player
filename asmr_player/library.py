@@ -39,6 +39,7 @@ def media_files(directory):
 class Project:
     path: Path
     cover: Path | None
+    has_vtt: bool = False
 
 
 class ScanCancelled(Exception):
@@ -68,6 +69,23 @@ def first_cover(directory, visit=None):
     return find(directory, False, True) or find(directory, True, True)
 
 
+def project_has_vtt(directory, visit):
+    folders = [directory]
+    while folders:
+        folder = folders.pop()
+        visit(folder)
+        try:
+            children = entries(folder)
+        except OSError:
+            continue
+        for child in children:
+            if child.suffix.casefold() == '.vtt' and child.is_file():
+                return True
+            if child.is_dir():
+                folders.append(child)
+    return False
+
+
 def scan_projects(directory, progress=None, cancelled=lambda: False):
     projects, warnings = [], []
     if cancelled(): raise ScanCancelled()
@@ -86,7 +104,7 @@ def scan_projects(directory, progress=None, cancelled=lambda: False):
                 last_detail = now
         visit(p)
         try:
-            projects.append(Project(p, first_cover(p, visit)))
+            projects.append(Project(p, first_cover(p, visit), project_has_vtt(p, visit)))
         except OSError as exc:
             warnings.append(f'{p.name}: {exc}')
         if progress: progress(index + 1, total, p.name)
@@ -94,12 +112,17 @@ def scan_projects(directory, progress=None, cancelled=lambda: False):
     return projects, warnings
 
 
-def subtitle_for(audio, prefer_translation=True, target='zh'):
+def subtitle_names(audio, prefer_translation=True, target='zh'):
     audio = Path(audio)
     originals = [audio.with_suffix('.vtt').name, audio.name + '.vtt']
     translated = [audio.stem + '.'+target+'.vtt', audio.name + '.'+target+'.vtt']
     if target=='zh':translated += ['luna_' + name for name in originals]
-    names = translated + originals if prefer_translation else originals
+    return translated + originals if prefer_translation else originals
+
+
+def subtitle_for(audio, prefer_translation=True, target='zh'):
+    audio = Path(audio)
+    names = subtitle_names(audio, prefer_translation, target)
     files = {p.name.casefold(): p for p in entries(audio.parent)
              if p.is_file() and p.suffix.lower() == '.vtt'}
     for name in names:

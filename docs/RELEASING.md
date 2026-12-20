@@ -21,7 +21,7 @@ python scripts\build_source_release.py
 
 The builder uses Git-tracked paths, rejects private/runtime/media directories, checks for personal absolute user paths and oversized files, and writes:
 
-- `dist/ASMR-Player-0.1.0-source.zip`
+- `dist/ASMR-Player-<version>-source.zip`
 - Its `.zip.sha256` checksum.
 
 The ZIP has one `ASMR-Player/` top-level folder and contains no `.git`, dependency wheels, Luna checkout/binary, user media, settings or caches. Keep the local ignored folders when preparing updates.

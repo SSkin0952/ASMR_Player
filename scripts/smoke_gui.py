@@ -108,9 +108,20 @@ with tempfile.TemporaryDirectory(prefix='asmr-smoke-') as temp:
     app.overlay.drag_start(SimpleNamespace(x_root=app.overlay.window.winfo_x()+5, y_root=app.overlay.window.winfo_y()+5))
     app.overlay.drag_move(SimpleNamespace(x_root=125, y_root=145))
     app.overlay.drag_end(None)
-    assert app.overlay.location == (120, 140)
+    root.update_idletasks()
+    width, height = app.overlay.window.winfo_width(), app.overlay.window.winfo_height()
+    dragged_center = (120 + width // 2, 140 + height // 2)
+    assert app.overlay.center_point == dragged_center
     app.center_subtitles()
-    assert app.overlay.location != (120, 140)
+    left, top, right, bottom = app.overlay.workarea()
+    screen_center = ((left + right) // 2, (top + bottom) // 2)
+    assert app.overlay.center_point == screen_center
+    for cue in ('短字幕', '较长的字幕内容用来检查宽度\n第二行用来检查高度'):
+        app.overlay.show(cue)
+        root.update_idletasks()
+        window = app.overlay.window
+        assert (window.winfo_x() + window.winfo_width() // 2,
+                window.winfo_y() + window.winfo_height() // 2) == screen_center
     app.subtitle_font.set('Microsoft YaHei UI'); app.subtitle_size.set('28')
     pump(root, 1.3)
     assert app.track_index == 1 and app.playing, 'Must advance automatically'

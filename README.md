@@ -88,6 +88,11 @@ Enable **Auto-translate subtitles**, select Google or Bing, and choose the sourc
 
 Tagged `【日文版】` projects are recursively scanned for VTT and pretranslated as Japanese. Projects without VTT are skipped; pause/resume is available. TXT/PDF scripts and audio transcription are not part of this workflow. See [translation details](docs/TRANSLATION.md).
 
+### Generate subtitles from audio
+
+Install the optional recognition engine with `.\setup.ps1 -WithSpeech -WithTranslator`. In **Tools**, choose **Generate subtitles** to process the projects shown on the library shelf, or the project you are browsing. Faster-whisper runs locally on the CPU and downloads its multilingual model on first use. It saves time-coded source subtitles as `track.wav.vtt` and LunaTranslator saves Simplified Chinese as `track.wav.zh.vtt`. Existing subtitles are preserved. If translation fails, run the batch again from the same project to reuse its saved transcript. Compatible sound-effects variants in the same project reuse subtitles from the recording without effects.
+
+
 ## Local data and privacy
 
 `data/` stores settings, library indexes, thumbnails, custom artwork choices and translation caches. It is ignored by Git. The source archive excludes local paths, media, downloaded tools and runtime caches. Optional manual VTT import creates a separate subtitle for the job’s selected language without overwriting the original.

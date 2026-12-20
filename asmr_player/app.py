@@ -1,10 +1,12 @@
 from pathlib import Path
+from importlib.util import find_spec
 import json
 import os
 import subprocess
 import queue
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from .i18n import tk,ttk,filedialog,messagebox,LocaleManager,UIStringVar,ChoiceVar,LANGUAGES
 from tkinter import font as tkfont
@@ -12,7 +14,7 @@ from PIL import Image, ImageTk, ImageOps
 
 from .audio import AudioError
 from .video import MediaBackend
-from .library import scan_projects, entries, media_files, subtitle_for, ScanCancelled, is_japanese_project, first_cover
+from .library import scan_projects, entries, media_files, subtitle_for, ScanCancelled, is_japanese_project, first_cover, natural_key
 from .cache import load_index, save_index
 from .subtitles import Subtitles, parse_vtt
 from .overlay import SubtitleOverlay
@@ -20,6 +22,7 @@ from .hotkey import OverlayHotkey
 from .audio_picture import AudioPicture
 from .auto_translate import LunaClient, translate_document, foreign_indexes, TranslationCancelled, ENGINES, SOURCES, cached_document
 from .batch_translate import run_japanese_batch
+from .transcription import process_speech_batch
 from .covers import CoverStore,load_cover_thumbnail
 from .cover_picker import CoverPicker
 
@@ -27,6 +30,70 @@ BG, PANEL, FIELD = '#11151d', '#1b222e', '#111923'
 FG, MUTED, ACCENT, BORDER = '#edf1f5', '#93a2b7', '#f5b39b', '#303b4c'
 FONT = 'Microsoft YaHei UI'
 HOME = Path(__file__).resolve().parent.parent
+PROJECT_SORT_FIELDS = ('项目名称', '创建日期', '修改日期')
+PROJECT_SORT_DIRECTIONS = ('升序', '降序')
+PROJECT_VTT_FILTERS = ('全部项目', '有 VTT', '无 VTT')
+
+
+class ProjectTitle(tk.Frame):
+    def __init__(self, parent, name, open_project):
+        super().__init__(parent, bg=PANEL)
+        width = 185
+        self.title_font = tkfont.Font(root=self, font=(FONT, 11, 'bold'))
+        line_height = self.title_font.metrics('linespace')
+        height = 3 * line_height
+        self.canvas = tk.Canvas(self, width=width, height=height, bg=PANEL,
+                                highlightthickness=0, cursor='hand2', takefocus=True,
+                                yscrollincrement=line_height)
+        self.canvas.pack(side='left')
+        title = self.canvas.create_text(width / 2, 0, text=name, anchor='n',
+                                        width=width - 8, justify='center',
+                                        fill=FG, font=self.title_font, localize=False)
+        self.open_project = open_project
+        self.press_y = 0
+        self.dragged = False
+        self.canvas.bind('<ButtonPress-1>', self.press)
+        self.canvas.bind('<B1-Motion>', self.drag)
+        self.canvas.bind('<ButtonRelease-1>', self.release)
+        self.canvas.bind('<Return>', lambda event: self.open_project())
+
+        if self.canvas.bbox(title)[3] > height:
+            scrollbar = ttk.Scrollbar(self, orient='vertical', command=self.canvas.yview)
+            scrollbar.pack(side='right', fill='y')
+            width -= scrollbar.winfo_reqwidth()
+            self.canvas.coords(title, width / 2, 0)
+            self.canvas.itemconfigure(title, width=width - 8)
+            self.canvas.configure(width=width, yscrollcommand=scrollbar.set)
+            for widget in (self.canvas, scrollbar):
+                widget.bind('<MouseWheel>', self.scroll_title)
+            self.canvas.bind('<Up>', lambda event: self.scroll_steps(-1))
+            self.canvas.bind('<Down>', lambda event: self.scroll_steps(1))
+        self.canvas.configure(scrollregion=(0, 0, width, max(height, self.canvas.bbox(title)[3])))
+
+    def press(self, event):
+        self.canvas.focus_set()
+        self.press_y = event.y
+        self.dragged = False
+        self.canvas.scan_mark(0, event.y)
+
+    def drag(self, event):
+        if self.dragged or abs(event.y - self.press_y) >= 4:
+            self.dragged = True
+            self.canvas.scan_dragto(0, event.y, gain=1)
+
+    def release(self, event):
+        if not self.dragged and self.canvas.winfo_containing(event.x_root, event.y_root) == self.canvas:
+            self.open_project()
+
+    def scroll_steps(self, steps):
+        self.canvas.yview_scroll(steps, 'units')
+        return 'break'
+
+    def scroll_title(self, event):
+        if event.delta:
+            steps = max(1, abs(event.delta) // 120)
+            return self.scroll_steps(-steps if event.delta > 0 else steps)
+        return 'break'
 
 
 def clock(milliseconds):
@@ -57,6 +124,15 @@ class App:
         self.cover_futures=[]
         self.shelf_generation=0
         self.shelf_cards=[]
+        self.project_cards = {}
+        self.project_dates = {}
+        self.search_job = None
+        self.project_query = tk.StringVar(master=root)
+        self.project_vtt_filter = ChoiceVar(root, PROJECT_VTT_FILTERS[0])
+        sort_field = self.settings.get('project_sort_field')
+        sort_direction = self.settings.get('project_sort_direction')
+        self.project_sort_field = ChoiceVar(root, sort_field if sort_field in PROJECT_SORT_FIELDS else PROJECT_SORT_FIELDS[0])
+        self.project_sort_direction = ChoiceVar(root, sort_direction if sort_direction in PROJECT_SORT_DIRECTIONS else PROJECT_SORT_DIRECTIONS[0])
         self.cover_sources={}
         self.layout_columns=0
         self.stage_job=None
@@ -77,6 +153,10 @@ class App:
         self.translation_position = 0
         self.subtitle_finished = False
         self.translator = LunaClient(HOME, self.settings_path.parent)
+        self.speech_cancel = None
+        self.speech_outputs = set()
+        self.speech_percent = tk.DoubleVar(value=0)
+        self.speech_status = UIStringVar(master=root)
         self.import_percent = tk.DoubleVar(value=0)
         self.import_status = UIStringVar(master=root,value='尚未导入目录')
         self.projects, self.photos, self.tracks = [], [], []
@@ -116,8 +196,11 @@ class App:
         self.locale.set_title('ASMR Player · 音频书架')
         root.geometry('1360x900'); root.minsize(1050, 700); root.configure(bg=BG)
         self.build()
+        self.draw_cards()
         self.overlay = SubtitleOverlay(root, self.subtitle_font.get(), int(self.subtitle_size.get()),
-                                       self.settings.get('subtitle_location'), self.overlay_moved, lambda:self.overlay_enabled.set(False))
+                                       self.settings.get('subtitle_center'), self.overlay_moved,
+                                       lambda: self.overlay_enabled.set(False),
+                                       legacy_location=self.settings.get('subtitle_location'))
         self.overlay_enabled.trace_add('write',self.overlay_visibility_changed)
         self.picture_enabled.trace_add('write',self.picture_options_changed)
         self.picture_fill.trace_add('write',self.picture_options_changed)
@@ -177,13 +260,18 @@ class App:
         for code,label in LANGUAGES.items():self.language_menu.add_command(label=label,command=lambda lang=code:self.change_language(lang))
         self.button(header, '我的音频库', self.show_library).pack(side='right')
         self.button(header, 'VTT 翻译', self.open_translator).pack(side='right', padx=8)
-        paths = ttk.Frame(self.root); paths.pack(fill='x', padx=24, pady=(0, 14))
+        self.tools_button = self.button(header, '▸ 工具设置', self.toggle_tools_panel)
+        self.tools_button.pack(side='right')
+        self.tools_panel = ttk.Frame(self.root)
+        paths = ttk.Frame(self.tools_panel); paths.pack(fill='x', pady=(0, 14))
         ttk.Label(paths, text='音频库位置').pack(side='left', padx=(0, 12))
         path_entry = ttk.Entry(paths, textvariable=self.library_path); path_entry.pack(side='left', fill='x', expand=True)
         path_entry.bind('<Return>', lambda e: self.refresh())
         self.button(paths, '选择目录', self.pick_library, True).pack(side='left', padx=8)
         self.button(paths, '刷新', self.refresh).pack(side='left')
-        subtitle_tools = ttk.Frame(self.root); subtitle_tools.pack(fill='x', padx=24, pady=(0, 12))
+        self.speech_button = self.button(paths, '批量生成字幕', self.start_speech_batch)
+        self.speech_button.pack(side='left', padx=(8, 0))
+        subtitle_tools = ttk.Frame(self.tools_panel); subtitle_tools.pack(fill='x', pady=(0, 12))
         self.overlay_toggle_button=self.button(subtitle_tools,'隐藏悬浮字幕' if self.overlay_enabled.get() else '显示悬浮字幕',self.toggle_overlay)
         self.overlay_toggle_button.pack(side='left')
         ttk.Label(subtitle_tools, text='字体', style='Muted.TLabel').pack(side='left', padx=(18, 6))
@@ -194,7 +282,7 @@ class App:
         ttk.Spinbox(subtitle_tools, textvariable=self.subtitle_size, from_=12, to=80, width=5).pack(side='left')
         self.button(subtitle_tools, '字幕居中', self.center_subtitles).pack(side='left', padx=10)
         ttk.Label(subtitle_tools, text='Ctrl+Alt+S 显隐 · 字幕右键可隐藏', style='Muted.TLabel').pack(side='left', padx=4)
-        translation_tools = ttk.Frame(self.root); translation_tools.pack(fill='x', padx=24, pady=(0, 10))
+        translation_tools = ttk.Frame(self.tools_panel); translation_tools.pack(fill='x', pady=(0, 10))
         self.auto_translation_button=ttk.Checkbutton(translation_tools,text='自动翻译 → '+LANGUAGES[self.locale.language],variable=self.auto_translate_enabled)
         self.auto_translation_button.pack(side='left')
         ttk.Label(translation_tools, text='引擎', style='Muted.TLabel').pack(side='left', padx=(12, 5))
@@ -210,6 +298,27 @@ class App:
         bar = ttk.Frame(self.shelf); bar.pack(fill='x', pady=(0, 12))
         self.count_label = ttk.Label(bar, text='我的音频项目', font=(FONT, 13, 'bold')); self.count_label.pack(side='left')
         self.button(bar, '继续上次播放', self.resume_last).pack(side='right')
+        filters = ttk.Frame(self.shelf)
+        filters.pack(fill='x', pady=(0, 8))
+        ttk.Label(filters, text='搜索项目名称').pack(side='left', padx=(0, 8))
+        self.project_search = ttk.Entry(filters, textvariable=self.project_query)
+        self.project_search.pack(side='left', fill='x', expand=True)
+        self.project_search.bind('<Escape>', self.clear_project_search)
+        self.button(filters, '清空搜索', self.clear_project_search).pack(side='left', padx=8)
+        ttk.Label(filters, text='项目排序').pack(side='left', padx=(8, 6))
+        for variable, options, width in (
+            (self.project_sort_field, PROJECT_SORT_FIELDS, 16),
+            (self.project_sort_direction, PROJECT_SORT_DIRECTIONS, 12),
+        ):
+            selector = ttk.Combobox(filters, textvariable=variable, values=options,
+                                    state='readonly', width=width)
+            selector.pack(side='left', padx=(0, 6))
+            selector.bind('<<ComboboxSelected>>', self.project_sort_changed)
+        vtt_selector = ttk.Combobox(filters, textvariable=self.project_vtt_filter,
+                                    values=PROJECT_VTT_FILTERS, state='readonly', width=13)
+        vtt_selector.pack(side='left')
+        vtt_selector.bind('<<ComboboxSelected>>', lambda event: self.apply_project_view())
+        self.project_query.trace_add('write', self.schedule_project_search)
         self.canvas = tk.Canvas(self.shelf, bg=BG, highlightthickness=0)
         scroll = ttk.Scrollbar(self.shelf, orient='vertical', command=self.canvas.yview)
         scroll.pack(side='right', fill='y'); self.canvas.pack(side='left', fill='both', expand=True)
@@ -218,6 +327,7 @@ class App:
         self.cards_window = self.canvas.create_window(0, 0, window=self.cards, anchor='nw')
         self.cards.bind('<Configure>', lambda e: self.canvas.configure(scrollregion=self.canvas.bbox('all')))
         self.resize_job = None
+        self.empty_shelf = None
         self.columns = 0
         self.canvas.bind('<Configure>', self.resize_shelf)
         self.root.bind('<MouseWheel>', self.wheel)
@@ -265,7 +375,7 @@ class App:
         ttk.Checkbutton(picture_bar,text='铺满',variable=self.picture_fill).pack(side='left',padx=5)
         self.button(picture_bar,'退出图片 (Esc)',self.exit_picture,True).pack(side='left')
 
-        controls = ttk.Frame(self.root); controls.pack(fill='x', padx=24, pady=(16, 0))
+        controls = ttk.Frame(self.root); controls.pack(side='bottom', fill='x', padx=24, pady=(16, 0), before=self.content)
         ttk.Label(controls, textvariable=self.track_title, font=(FONT, 11, 'bold')).pack(anchor='w')
         timeline = ttk.Frame(controls); timeline.pack(fill='x', pady=7)
         self.seekbar = ttk.Scale(timeline, variable=self.progress, from_=0, to=1)
@@ -283,16 +393,59 @@ class App:
         self.button(buttons, '重载字幕', self.reload_subtitles).pack(side='left', padx=8)
         ttk.Label(buttons, text='音量', style='Muted.TLabel').pack(side='right', padx=8)
         ttk.Scale(buttons, variable=self.volume, from_=0, to=100, length=130, command=self.set_volume).pack(side='right')
-        import_footer = ttk.Frame(self.root); import_footer.pack(fill='x', padx=24, pady=(10, 0))
-        ttk.Label(import_footer, textvariable=self.import_status, style='Muted.TLabel').pack(side='left', padx=(0, 12))
-        self.import_bar = ttk.Progressbar(import_footer, variable=self.import_percent, maximum=100, style='Import.Horizontal.TProgressbar')
+        footer = ttk.Frame(self.root)
+        footer.pack(side='bottom', fill='x', padx=24, pady=(8, 10), before=controls)
+        footer_header = ttk.Frame(footer)
+        footer_header.pack(fill='x')
+        self.status_button = self.button(footer_header, '▸ 进度与状态', self.toggle_status_panel)
+        self.status_button.pack(side='left')
+        self.import_footer = ttk.Frame(footer_header)
+        self.import_active = False
+        ttk.Label(self.import_footer, textvariable=self.import_status, style='Muted.TLabel').pack(side='left', padx=(0, 12))
+        self.import_bar = ttk.Progressbar(self.import_footer, variable=self.import_percent, maximum=100, style='Import.Horizontal.TProgressbar')
         self.import_bar.pack(side='left', fill='x', expand=True)
-        batch_footer = ttk.Frame(self.root); batch_footer.pack(fill='x', padx=24, pady=(5, 0))
+        self.status_panel = ttk.Frame(footer)
+        batch_footer = ttk.Frame(self.status_panel); batch_footer.pack(fill='x', pady=(5, 0))
         ttk.Checkbutton(batch_footer, text='预翻译【日文版】', variable=self.batch_auto, command=self.batch_option_changed).pack(side='left')
         ttk.Label(batch_footer, textvariable=self.batch_status, style='Muted.TLabel').pack(side='left', padx=10)
         ttk.Progressbar(batch_footer, variable=self.batch_percent, maximum=100, style='Import.Horizontal.TProgressbar').pack(side='left',fill='x',expand=True)
-        ttk.Label(self.root, textvariable=self.status, style='Muted.TLabel', wraplength=1250).pack(fill='x', padx=24, pady=(6, 10))
+        self.speech_footer = ttk.Frame(self.status_panel)
+        ttk.Label(self.speech_footer, textvariable=self.speech_status, style='Muted.TLabel').pack(side='left', padx=(0, 10))
+        self.speech_stop_button = self.button(self.speech_footer, '停止字幕任务', self.stop_speech_batch)
+        self.speech_stop_button.pack(side='right', padx=(8, 0))
+        ttk.Progressbar(self.speech_footer, variable=self.speech_percent, maximum=100,
+                        style='Import.Horizontal.TProgressbar').pack(side='left', fill='x', expand=True)
+        ttk.Label(self.status_panel, textvariable=self.status, style='Muted.TLabel', wraplength=1250).pack(fill='x', pady=(6, 0))
         self.show_library()
+
+    def toggle_tools_panel(self):
+        if self.tools_panel.winfo_manager():
+            self.tools_panel.pack_forget()
+            self.tools_button.configure(text='▸ 工具设置')
+        else:
+            self.tools_panel.pack(fill='x', padx=24, before=self.content)
+            self.tools_button.configure(text='▾ 工具设置')
+
+    def toggle_status_panel(self):
+        if self.status_panel.winfo_manager():
+            self.status_panel.pack_forget()
+            self.status_button.configure(text='▸ 进度与状态')
+        else:
+            self.status_panel.pack(fill='x')
+            self.status_button.configure(text='▾ 进度与状态')
+        self.update_import_visibility()
+
+    def update_import_visibility(self):
+        if self.import_active or self.status_panel.winfo_manager():
+            self.import_footer.pack(side='left', fill='x', expand=True, padx=(12, 0))
+        else:
+            self.import_footer.pack_forget()
+
+    def finish_import(self):
+        self.import_bar.stop()
+        self.import_bar.configure(mode='determinate')
+        self.import_active = False
+        self.update_import_visibility()
 
     def wheel(self, event):
         if self.shelf.winfo_ismapped(): self.canvas.yview_scroll(-int(event.delta / 120), 'units')
@@ -338,8 +491,9 @@ class App:
         self.overlay.update_font(family, size)
         self.settings.update(subtitle_font=family, subtitle_size=size)
 
-    def overlay_moved(self, location):
-        self.settings['subtitle_location'] = location
+    def overlay_moved(self, center_point):
+        self.settings['subtitle_center'] = center_point
+        self.settings.pop('subtitle_location', None)
 
     def center_subtitles(self):
         self.overlay.center()
@@ -388,6 +542,62 @@ class App:
         for index,card in enumerate(self.shelf_cards):
             card.grid(row=index//columns,column=index%columns,padx=7,pady=8,sticky='nsew')
         self.layout_columns=columns
+        if self.empty_shelf is not None and not self.shelf_cards:
+            self.empty_shelf.grid(row=0, column=0, columnspan=columns, sticky='ew')
+        self.canvas.configure(scrollregion=self.canvas.bbox('all'))
+
+    def clear_project_search(self, event=None):
+        self.project_query.set('')
+        return 'break'
+
+    def schedule_project_search(self, *args):
+        if self.search_job is not None:
+            self.root.after_cancel(self.search_job)
+        self.search_job = self.root.after(120, self.apply_project_view)
+
+    def project_sort_changed(self, event=None):
+        self.apply_project_view()
+        self.save()
+
+    def apply_project_view(self):
+        if self.search_job is not None:
+            self.root.after_cancel(self.search_job)
+            self.search_job = None
+        terms = unicodedata.normalize('NFKC', self.project_query.get()).casefold().split()
+        vtt_filter = self.project_vtt_filter.get()
+        visible = []
+        for project in self.projects:
+            if vtt_filter == '有 VTT' and not project.has_vtt:
+                continue
+            if vtt_filter == '无 VTT' and project.has_vtt:
+                continue
+            name = unicodedata.normalize('NFKC', project.path.name).casefold()
+            if all(term in name for term in terms):
+                visible.append(project)
+        field = self.project_sort_field.get()
+        reverse = self.project_sort_direction.get() == '降序'
+
+        def sort_key(project):
+            name = natural_key(project.path.name)
+            if field == '项目名称':
+                return name
+            created, modified = self.project_dates.get(project.path, (0, 0))
+            return (created if field == '创建日期' else modified, name)
+
+        visible.sort(key=sort_key, reverse=reverse)
+        for card in self.shelf_cards:
+            card.grid_remove()
+        self.visible_projects = visible
+        self.shelf_cards = [self.project_cards[project.path] for project in visible]
+        if self.empty_shelf is not None:
+            self.empty_shelf.grid_remove()
+            if self.projects:
+                self.empty_shelf.configure(text='没有匹配的项目')
+        self.count_label.configure(text=f'显示 {len(visible)} / {len(self.projects)} 个项目')
+        if self.resize_job is not None:
+            self.root.after_cancel(self.resize_job)
+        self.layout_cards()
+        self.canvas.yview_moveto(0)
 
     def queue_cover_thumbnail(self,key,path):
         if not path:return
@@ -430,27 +640,141 @@ class App:
         self.import_bar.stop()
         self.import_percent.set(0)
         self.import_bar.configure(mode='indeterminate')
+        self.import_active = True
+        self.update_import_visibility()
         self.import_bar.start(15)
         self.import_status.set('检查本地缓存…' if use_cache else '正在读取一级目录…')
         self.status.set('正在导入项目与 JPG / PNG 封面…')
         self.show_library()
+        def publish(kind, projects, warnings):
+            dates = {}
+            for project in projects:
+                if self.closed or generation != self.generation:
+                    return
+                try:
+                    stat = project.path.stat()
+                except OSError:
+                    continue
+                dates[project.path] = (getattr(stat, 'st_birthtime_ns', stat.st_ctime_ns), stat.st_mtime_ns)
+            self.events.put((kind, generation, (directory, projects, warnings, dates)))
+
         def scan():
             try:
                 if use_cache:
                     cached = load_index(self.settings_path.parent, directory)
                     if cached is not None:
-                        self.events.put(('cached', generation, (directory, cached, [])))
+                        publish('cached', cached, [])
                         return
                 def progress(done, total, name):
                     self.events.put(('scan-progress', generation, (done, total, name)))
                 projects, warnings = scan_projects(directory, progress,
                     lambda: self.closed or generation != self.generation)
-                self.events.put(('library', generation, (directory, projects, warnings)))
+                publish('library', projects, warnings)
             except ScanCancelled:
                 pass
             except Exception as exc:
                 self.events.put(('error', generation, str(exc)))
         threading.Thread(target=scan, daemon=True).start()
+
+    def start_speech_batch(self):
+        if self.speech_cancel is not None:
+            return
+        projects = [self.project] if self.project and self.detail.winfo_ismapped() else [
+            project.path for project in self.visible_projects
+        ]
+        if not projects:
+            messagebox.showinfo('批量生成字幕', '当前没有可处理的项目。', parent=self.root)
+            return
+        if find_spec('faster_whisper') is None:
+            messagebox.showerror(
+                '批量生成字幕', '请先运行 setup.ps1 -WithSpeech 安装语音识别组件。', parent=self.root,
+            )
+            return
+
+        cancel = self.speech_cancel = threading.Event()
+        self.speech_outputs.clear()
+        self.speech_percent.set(0)
+        self.speech_status.set('正在查找缺少字幕的音频…')
+        self.speech_button.state(['disabled'])
+        self.speech_stop_button.state(['!disabled'])
+        self.speech_footer.pack(fill='x', pady=(5, 0))
+        if not self.status_panel.winfo_manager():
+            self.toggle_status_panel()
+        engine = ENGINES.get(self.translation_engine.get(), 'google')
+
+        def work():
+            process_speech_batch(
+                projects, self.settings_path.parent, self.translator, engine, cancel.is_set,
+                lambda progress: self.events.put(('speech-progress', 0, progress)),
+                lambda audio: self.events.put(('speech-written', 0, audio)),
+            )
+        threading.Thread(target=work, daemon=True, name='speech-subtitles').start()
+
+    def stop_speech_batch(self):
+        if self.speech_cancel is not None:
+            self.speech_cancel.set()
+            self.speech_stop_button.state(['disabled'])
+            self.speech_status.set('正在停止字幕任务…')
+
+    def speech_progress(self, progress):
+        if progress.total:
+            self.speech_percent.set(100 * progress.done / progress.total)
+        if progress.phase == 'scan':
+            return
+        if progress.phase == 'pair':
+            self.speech_status.set('正在配对有音效和无音效音轨…')
+            return
+        if progress.phase == 'model':
+            self.speech_status.set('正在准备语音模型，首次使用可能需要下载…')
+            return
+        if progress.phase in ('transcribe', 'translate', 'reuse'):
+            if self.speech_cancel is not None and self.speech_cancel.is_set():
+                return
+            template = {
+                'transcribe': '正在识别 {0}/{1} · {2}',
+                'translate': '正在翻译为简体中文 {0}/{1} · {2}',
+                'reuse': '正在复用无音效版字幕 {0}/{1} · {2}',
+            }[progress.phase]
+            self.speech_status.set(self.locale.tr(template).format(
+                progress.done + 1, progress.total, progress.current,
+            ))
+            return
+
+        self.speech_cancel = None
+        self.speech_button.state(['!disabled'])
+        self.speech_stop_button.state(['disabled'])
+        if progress.phase == 'cancelled':
+            self.speech_status.set('字幕任务已停止，已生成的文件保留。')
+        elif progress.phase == 'error':
+            self.speech_status.set('字幕任务未完成。')
+        elif not progress.total and not progress.failed:
+            self.speech_status.set('没有需要生成字幕的音频。')
+        else:
+            self.speech_status.set(
+                f'字幕任务完成 · 中文 {progress.translated} · 复用 {progress.reused} · 无人声 {progress.silent} · 失败 {progress.failed}'
+            )
+        if progress.error:
+            self.status.set(f'字幕任务错误：{progress.error}')
+        self.update_speech_projects()
+
+    def update_speech_projects(self):
+        if not self.speech_outputs:
+            return
+        directories = {parent for audio in self.speech_outputs for parent in audio.parents}
+        for project in self.projects:
+            if project.path in directories:
+                project.has_vtt = True
+        self.apply_project_view()
+        library = Path(self.library_path.get()).resolve()
+        if (self.projects and not self.import_active
+                and all(project.path.parent == library for project in self.projects)):
+            try:
+                save_index(self.settings_path.parent, library, self.projects)
+            except OSError:
+                pass  # The next refresh can rebuild this optional cache.
+        if self.current in self.speech_outputs:
+            self.read_subtitles(self.current)
+        self.speech_outputs.clear()
 
     def batch_option_changed(self):
         if self.batch_auto.get(): self.start_batch(self.library_path.get())
@@ -537,15 +861,16 @@ class App:
         for child in self.cards.winfo_children(): child.destroy()
         self.photos.clear()
         self.cover_widgets.clear()
-        if not self.projects:
-            tk.Label(self.cards, text='还没有音频项目\n选择音频库根目录，其下的一级文件夹将显示在这里。', bg=BG, fg=MUTED, font=(FONT, 13), pady=90).pack()
-            return
-        columns=max(1,self.columns)
-        for index, project in enumerate(self.projects):
+        self.project_cards.clear()
+        self.empty_shelf = tk.Label(
+            self.cards, text='还没有音频项目\n选择音频库根目录，其下的一级文件夹将显示在这里。',
+            bg=BG, fg=MUTED, font=(FONT, 13), pady=90,
+        )
+        for project in self.projects:
             manual=self.cover_store.get(project.path)
             if manual:project.cover=manual
             card = tk.Frame(self.cards, bg=PANEL, cursor='hand2', highlightbackground=BORDER, highlightthickness=1)
-            self.shelf_cards.append(card)
+            self.project_cards[project.path] = card
             cover_frame = tk.Frame(card, bg=PANEL, width=185, height=190)
             cover_frame.pack(padx=10, pady=(12, 6)); cover_frame.pack_propagate(False)
             cover = tk.Label(cover_frame, bg=PANEL, fg=ACCENT, text='♪', font=(FONT, 58))
@@ -554,11 +879,14 @@ class App:
             self.cover_sources[key]=project.cover
             self.queue_cover_thumbnail(key,project.cover)
             cover.pack(fill='both', expand=True)
-            title = tk.Label(card, text=project.path.name, localize=False, bg=PANEL, fg=FG, font=(FONT, 11, 'bold'), wraplength=180, height=3)
-            title.pack(fill='x', padx=10)
+            def open_project(project_path=project.path):
+                self.open_project(project_path)
+
+            ProjectTitle(card, project.path.name, open_project).pack(padx=10)
             hint = tk.Label(card, text='打开项目  →', bg=PANEL, fg=ACCENT, font=(FONT, 9)); hint.pack(pady=(3, 12))
-            for widget in (card, cover_frame, cover, title, hint): widget.bind('<Button-1>', lambda e, p=project.path: self.open_project(p))
-        self.layout_cards()
+            for widget in (card, cover_frame, cover, hint):
+                widget.bind('<Button-1>', lambda event, callback=open_project: callback())
+        self.apply_project_view()
 
     def pick_cover(self):
         if not self.project or not self.project.is_dir():return
@@ -947,6 +1275,8 @@ class App:
 
     def save(self):
         self.settings['ui_language']=self.locale.language
+        self.settings['project_sort_field'] = self.project_sort_field.get()
+        self.settings['project_sort_direction'] = self.project_sort_direction.get()
         self.settings.update(volume=self.volume.get(), auto_next=self.auto_next.get(), overlay=self.overlay_enabled.get())
         self.settings.update(audio_picture_enabled=self.picture_enabled.get(),audio_picture_fill=self.picture_fill.get())
         self.settings.update(batch_auto_japanese=self.batch_auto.get(), auto_translate=self.auto_translate_enabled.get(),
@@ -979,6 +1309,12 @@ class App:
                 if kind=='shelf-thumb':
                     self.cover_thumbnail_event(generation,result)
                     continue
+                if kind == 'speech-written':
+                    self.speech_outputs.add(result)
+                    continue
+                if kind == 'speech-progress':
+                    self.speech_progress(result)
+                    continue
                 if kind.startswith('batch-'):
                     self.batch_event(generation,result)
                     continue
@@ -994,12 +1330,14 @@ class App:
                     self.import_status.set(f'导入 {done}/{total} · {percent:.0f}%')
                     self.status.set(f'正在扫描：{name}')
                 elif kind == 'error':
-                    self.import_bar.stop(); self.import_bar.configure(mode='determinate')
                     self.import_status.set('导入失败 · 可点击刷新重试')
                     self.status.set(f'扫描失败：{result}')
+                    if not self.status_panel.winfo_manager():
+                        self.toggle_status_panel()
+                    self.finish_import()
                 else:
-                    directory, self.projects, warnings = result
-                    self.import_bar.stop(); self.import_bar.configure(mode='determinate')
+                    directory, self.projects, warnings, self.project_dates = result
+                    self.finish_import()
                     self.import_percent.set(100)
                     if kind == 'cached':
                         self.import_status.set(f'已从缓存载入 {len(self.projects)} 个项目')
@@ -1010,7 +1348,6 @@ class App:
                         except OSError as exc:
                             self.import_status.set('导入完成 · 缓存保存失败')
                             warnings.append(str(exc))
-                    self.count_label.configure(text=f'我的音频项目 · {len(self.projects)}')
                     self.draw_cards()
                     hint = '目录有变化时点击“刷新”更新缓存' if kind == 'cached' else '点击封面浏览目录'
                     self.status.set(f'已读取 {len(self.projects)} 个项目 · {hint}' + (' · ' + '; '.join(warnings) if warnings else ''))
@@ -1119,12 +1456,14 @@ class App:
         self.audio_picture.close()
         self.translation_cancel.set()
         self.batch_cancel.set()
+        if self.speech_cancel is not None:
+            self.speech_cancel.set()
         for future in self.cover_futures:future.cancel()
         self.cover_pool.shutdown(wait=False,cancel_futures=True)
         if self.cover_picker and not self.cover_picker.closed:self.cover_picker.close()
         self.translator.close()
         self.import_bar.stop()
-        for job in (self.poll_job,self.resize_job,self.video_job,self.stage_job):
+        for job in (self.poll_job,self.resize_job,self.video_job,self.stage_job,self.search_job):
             if job:
                 try: self.root.after_cancel(job)
                 except tk.TclError: pass

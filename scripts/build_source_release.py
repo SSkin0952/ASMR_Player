@@ -3,11 +3,13 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
+VERSION=runpy.run_path(str(ROOT/'asmr_player/__init__.py'))['__version__']
 BANNED={'data','tools','_runtime','artifacts','.venv','.git','release','dist','.validation'}
 BINARY={'.exe','.dll','.pyd','.lnk','.wav','.mp3','.mp4','.vtt','.sqlite','.sqlite3','.db','.zip'}
 
@@ -34,7 +36,7 @@ def validate_file(root,name):
     return target
 
 
-def build(root=ROOT,version='0.1.0'):
+def build(root=ROOT,version=VERSION):
     root=Path(root).resolve();names=git_files(root)
     if not names:raise RuntimeError('Stage the source files before building a release')
     output=root/'dist';output.mkdir(exist_ok=True)
@@ -51,5 +53,5 @@ def build(root=ROOT,version='0.1.0'):
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--version',default='0.1.0')
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--version',default=VERSION)
     build(version=parser.parse_args().version)

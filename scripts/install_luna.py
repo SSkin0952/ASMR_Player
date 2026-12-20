@@ -37,7 +37,7 @@ def install(app_dir=ROOT,archive=None,expected_sha256=None):
     try:
         archive_path=Path(archive).resolve() if archive else staging/'download.zip'
         if archive is None:
-            request=urllib.request.Request(DOWNLOAD,headers={'User-Agent':'ASMR-Player-Setup/0.1.0'})
+            request=urllib.request.Request(DOWNLOAD,headers={'User-Agent':'ASMR-Player-Setup'})
             with urllib.request.urlopen(request,timeout=60) as response,archive_path.open('wb') as output:
                 total=0
                 while True:

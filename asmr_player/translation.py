@@ -1,6 +1,7 @@
 """Prepare simple VTT copies for Luna and safely import their translated output."""
 from pathlib import Path
 import hashlib
+from html import escape
 import json
 from .subtitles import parse_vtt
 
@@ -8,6 +9,15 @@ from .subtitles import parse_vtt
 def vtt_time(ms):
     seconds, milliseconds = divmod(ms, 1000)
     return f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}.{milliseconds:03}'
+
+
+def render_vtt(cues, note=None):
+    header = 'WEBVTT\n\n' if note is None else f'WEBVTT\n\nNOTE {note}\n\n'
+    blocks = []
+    for cue in cues:
+        text = '\n'.join(escape(line, quote=False) for line in cue.text.splitlines() if line.strip())
+        blocks.append(f'{vtt_time(cue.start)} --> {vtt_time(cue.end)}\n{text}')
+    return header + '\n\n'.join(blocks) + '\n'
 
 
 def prepare_vtt(source, jobs_home, target='zh'):

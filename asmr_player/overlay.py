@@ -5,7 +5,7 @@ from .i18n import tk
 
 
 class SubtitleOverlay:
-    def __init__(self, root, family, size, location=None, moved=None, hide=None):
+    def __init__(self, root, family, size, center_point=None, moved=None, hide=None, *, legacy_location=None):
         self.root = root
         self.window = tk.Toplevel(root)
         self.window.withdraw()
@@ -15,7 +15,9 @@ class SubtitleOverlay:
         self.label = tk.Label(self.window, text='', localize=False, font=(family, size), fg='#edf1f5', bg='#111923',
                               padx=24, pady=16, justify='center', cursor='fleur')
         self.label.pack(fill='both', expand=True, padx=1, pady=1)
-        self.location = location
+        self.center_point = center_point
+        self.legacy_location = legacy_location
+        self.bounds = None
         self.moved = moved
         self.visible = False
         self.text = None
@@ -57,24 +59,39 @@ class SubtitleOverlay:
         self.label.configure(font=(family, size))
         self.text = None
 
+    def place(self, center_point, width, height, workarea):
+        left, top, right, bottom = workarea
+        center_x, center_y = center_point
+        x = max(left, min(center_x - width // 2, right - width))
+        y = max(top, min(center_y - height // 2, bottom - height))
+        self.bounds = (x, y, width, height)
+        self.window.geometry(f'{width}x{height}+{x}+{y}')
+        return x + width // 2, y + height // 2
+
     def show(self, text):
         if not text:
-            if self.visible: self.window.withdraw(); self.visible = False
+            if self.visible:
+                self.window.withdraw()
+                self.visible = False
             return
         if text != self.text:
             self.text = text
-            left, top, right, bottom = self.workarea()
+            workarea = self.workarea()
+            left, top, right, bottom = workarea
             self.label.configure(text=text, wraplength=min(1000, max(300, right - left - 100)))
             self.window.update_idletasks()
             width = min(self.window.winfo_reqwidth(), right - left - 30)
             height = min(self.window.winfo_reqheight(), bottom - top - 30)
-            if self.location is None:
-                self.location = ((left + right - width) // 2, (top + bottom - height) // 2)
-            x, y = self.location
-            x = max(left, min(x, right - width))
-            y = max(top, min(y, bottom - height))
-            self.location = (x, y)
-            self.window.geometry(f'{width}x{height}+{x}+{y}')
+            if self.center_point is None:
+                if self.legacy_location is None:
+                    self.center_point = ((left + right) // 2, (top + bottom) // 2)
+                else:
+                    x, y = self.legacy_location
+                    self.center_point = (x + width // 2, y + height // 2)
+                    self.legacy_location = None
+                    if self.moved:
+                        self.moved(self.center_point)
+            self.place(self.center_point, width, height, workarea)
         if not self.visible:
             self.window.deiconify()
             self.window.update_idletasks()
@@ -83,26 +100,34 @@ class SubtitleOverlay:
             self.visible = True
 
     def center(self):
-        left, top, right, bottom = self.workarea()
-        self.window.update_idletasks()
-        width, height = self.window.winfo_reqwidth(), self.window.winfo_reqheight()
-        self.location = ((left + right - width) // 2, (top + bottom - height) // 2)
-        self.window.geometry(f'+{self.location[0]}+{self.location[1]}')
-        if self.moved: self.moved(self.location)
+        workarea = self.workarea()
+        left, top, right, bottom = workarea
+        self.center_point = ((left + right) // 2, (top + bottom) // 2)
+        self.legacy_location = None
+        if self.bounds is not None:
+            _, _, width, height = self.bounds
+            self.place(self.center_point, width, height, workarea)
+        if self.moved:
+            self.moved(self.center_point)
 
     def drag_start(self, event):
-        self.drag = (event.x_root - self.window.winfo_x(), event.y_root - self.window.winfo_y())
+        if self.bounds is not None:
+            x, y, width, height = self.bounds
+            self.drag = (event.x_root - (x + width // 2), event.y_root - (y + height // 2))
+        return 'break'
 
     def drag_move(self, event):
-        if not self.drag: return
-        left, top, right, bottom = self.workarea()
-        self.location = (max(left, min(event.x_root - self.drag[0], right - self.window.winfo_width())),
-                         max(top, min(event.y_root - self.drag[1], bottom - self.window.winfo_height())))
-        self.window.geometry(f'+{self.location[0]}+{self.location[1]}')
+        if self.drag is not None:
+            _, _, width, height = self.bounds
+            center = (event.x_root - self.drag[0], event.y_root - self.drag[1])
+            self.center_point = self.place(center, width, height, self.workarea())
+        return 'break'
 
     def drag_end(self, event):
+        if self.drag is not None and self.moved:
+            self.moved(self.center_point)
         self.drag = None
-        if self.moved: self.moved(self.location)
+        return 'break'
 
     def close(self):
         self.window.destroy()
