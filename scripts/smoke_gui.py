@@ -85,6 +85,9 @@ with tempfile.TemporaryDirectory(prefix='asmr-smoke-') as temp:
     assert len(app.projects) == 3
     app.open_project(chapter.parent)
     app.enter_folder(chapter)
+    assert not app.playing
+    app.browser.focus(app.browser.get_children()[0])
+    app.choose_item()
     pump(root, 0.3)
     assert app.playing and app.track_index == 0, (app.status.get(), app.track_index, app.audio.opened)
     assert '安心' in app.caption_label.cget('text')
@@ -141,7 +144,8 @@ with tempfile.TemporaryDirectory(prefix='asmr-smoke-') as temp:
         audio.writeframes(b'\0\0' * 22050 * 60)
     (chapter / '03 月下轻语.vtt').write_text('WEBVTT\n\n00:00.000 --> 01:00.000\n今晚，安心休息吧。\n让一天的疲惫慢慢散去。\n', encoding='utf-8')
     app.enter_folder(chapter)
-    app.play_track(2)
+    app.browser.focus(app.progress_rows[sorted(app.progress_rows)[2]])
+    app.choose_item()
     pump(root, 0.3)
     app.toggle()
     output = HOME / 'artifacts'
@@ -154,7 +158,8 @@ with tempfile.TemporaryDirectory(prefix='asmr-smoke-') as temp:
     mp3 = chapter / '04 MP3 测试.mp3'
     subprocess.run(['ffmpeg', '-v', 'error', '-i', str(chapter / '01 欢迎.wav'), str(mp3)], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
     app.enter_folder(chapter)
-    app.play_track(3); pump(root, 0.2)
+    app.browser.focus(app.progress_rows[sorted(app.progress_rows)[3]])
+    app.choose_item(); pump(root, 0.2)
     assert app.playing and app.current == mp3 and app.audio.position() > 100
     app.toggle(); app.audio.seek(700, False); app.toggle(); pump(root, 0.1)
     assert app.audio.position() >= 700

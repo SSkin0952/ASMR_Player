@@ -164,7 +164,11 @@ class App:
         self.track_index = -1
         self.playing = self.dragging = self.closed = False
         self.caption = Subtitles()
-        self.subtitle_note = '选择音频目录后自动开始播放'
+        self.subtitle_note = '点击音频或视频开始播放'
+        self.stats = self.settings.setdefault('playback_stats', {})
+        self.progress_rows = {}
+        self.bar_images = {}
+        self.completed = False
         self.last_save = time.monotonic()
         self.video_job = None
         self.video_pending = None
@@ -223,6 +227,7 @@ class App:
         self.poll_job = root.after(100, self.poll)
         self.video_job = root.after(20, self.render_video)
         if self.library_path.get(): self.refresh(use_cache=True)
+        root.after(300, self.offer_resume)
 
     def style(self):
         style = ttk.Style(self.root); style.theme_use('clam')
@@ -348,7 +353,8 @@ class App:
         bs = ttk.Scrollbar(sidebar, orient='vertical', command=self.browser.yview)
         bs.pack(side='right', fill='y'); self.browser.pack(fill='both', expand=True)
         self.browser.configure(yscrollcommand=bs.set)
-        self.browser.bind('<<TreeviewSelect>>', self.choose_item)
+        self.browser.bind('<ButtonRelease-1>', self.choose_item)
+        self.browser.tag_configure('progress', foreground=MUTED, font=(FONT, 9))
         self.browser.bind('<Return>', self.choose_item)
         ttk.Label(sidebar, text='单击目录进入 · 单击音视频切换选集\nWAV / MP3 / MP4 按文件名顺序连播', style='Muted.TLabel').pack(anchor='w', pady=10)
         stage = tk.Frame(body, bg=FIELD, highlightbackground=BORDER, highlightthickness=1)
@@ -1019,7 +1025,7 @@ class App:
         self.shelf.pack_forget(); self.detail.pack(fill='both', expand=True)
         self.enter_folder(path)
 
-    def enter_folder(self, path, autoplay=True):
+    def enter_folder(self, path):
         path = Path(path)
         try:
             children = entries(path)
@@ -1030,24 +1036,56 @@ class App:
         self.folder_title.set(f'{self.project.name} / {path.relative_to(self.project)}')
         self.browser.delete(*self.browser.get_children())
         self.items = {}
+        self.progress_rows.clear()
         for child in children:
             if child.is_dir() or child in tracks:
                 iid = self.browser.insert('', 'end', text=('▸  ' if child.is_dir() else ('▶  ' if child.suffix.lower()=='.mp4' else '♪  ')) + child.name)
                 self.items[iid] = child
-        if tracks:
-            if autoplay:
-                self.remember(); self.tracks = tracks
-                self.play_track(0)
-        else:
-            self.status.set('选择子目录继续浏览；进入含 WAV / MP3 / MP4 的目录后自动播放。')
+                if child in tracks:
+                    row = self.browser.insert('', 'end', tags=('progress',))
+                    self.items[row] = child
+                    self.progress_rows[child] = row
+                    self.draw_progress(child)
+        self.status.set('点击音频或视频开始播放' if tracks else '选择子目录继续浏览。')
+
+    def draw_progress(self, path):
+        row = self.progress_rows.get(path)
+        if not row:
+            return
+        stat = self.stats.get(str(path), {})
+        percent = stat.get('percent', 0)
+        if percent not in self.bar_images:
+            bar = tk.PhotoImage(master=self.root, width=140, height=6)
+            bar.put(BORDER, to=(0, 0, 140, 6))
+            if percent:
+                bar.put(ACCENT, to=(0, 0, round(1.4 * percent), 6))
+            self.bar_images[percent] = bar
+        self.browser.item(row, image=self.bar_images[percent],
+                          text=f"  {percent}%   ▶ {stat.get('count', 0)}")
+
+    def record_start(self):
+        self.completed = False
+        stat = self.stats.setdefault(str(self.current), {})
+        stat['count'] = stat.get('count', 0) + 1
+        stat.pop('percent', None)
+        self.remember()
+        self.save()
 
     def choose_item(self, event=None):
-        selection = self.browser.selection()
-        if not selection or selection[0] not in self.items: return
-        path = self.items[selection[0]]
-        if path.is_dir(): self.enter_folder(path)
-        elif path != self.current or not self.audio.opened:
-            self.remember(); self.tracks = media_files(path.parent)
+        if event and event.type == tk.EventType.ButtonRelease:
+            row = self.browser.identify_row(event.y)
+        else:
+            row = self.browser.focus()
+        path = self.items.get(row)
+        if not path:
+            return
+        if path.is_dir():
+            self.enter_folder(path)
+        elif path == self.current and self.audio.opened and not self.completed:
+            if not self.playing:
+                self.toggle()
+        else:
+            self.tracks = media_files(path.parent)
             self.play_track(self.tracks.index(path))
 
     def up(self):
@@ -1086,6 +1124,7 @@ class App:
             self.audio.play(min(start, max(0, self.audio.length - 1)) if self.audio.length else start)
             self.playing = True
             self.play_button.configure(text='暂停')
+            self.record_start()
             self.track_title.set(f'{index + 1:02} / {len(self.tracks):02}   {path.name}')
             self.status.set(f'正在播放 · {path.parent}  |  {"MP4 视频 · 字幕已关闭" if self.audio.is_video else (self.subtitle_note or "VTT 字幕已载入")}')
         except (AudioError, OSError, ValueError) as exc:
@@ -1216,7 +1255,10 @@ class App:
         try:
             if self.playing: self.audio.pause(); self.playing = False
             else:
-                self.audio.play(0 if self.audio.position() >= self.audio.length - 50 else self.audio.position())
+                restart = self.completed or self.audio.position() >= self.audio.length - 50
+                self.audio.play(0 if restart else self.audio.position())
+                if restart:
+                    self.record_start()
                 self.playing = True
             self.play_button.configure(text='暂停' if self.playing else '播放')
         except AudioError as exc: self.status.set(str(exc))
@@ -1232,7 +1274,9 @@ class App:
     def seek_release(self, event=None):
         self.dragging = False
         if self.audio.opened:
-            try: self.audio.seek(self.progress.get(), self.playing)
+            try:
+                self.audio.seek(self.progress.get(), self.playing)
+                self.completed = False
             except AudioError as exc: self.status.set(str(exc))
 
     def text_focused(self):
@@ -1243,7 +1287,9 @@ class App:
 
     def keyboard_seek(self, offset):
         if not self.text_focused() and self.audio.opened:
-            try: self.audio.seek(self.audio.position() + offset, self.playing)
+            try:
+                self.audio.seek(self.audio.position() + offset, self.playing)
+                self.completed = False
             except AudioError as exc: self.status.set(str(exc))
             return 'break'
 
@@ -1251,10 +1297,60 @@ class App:
         if self.current and self.audio.opened:
             try:
                 position = self.audio.position()
-                if position >= self.audio.length - 200: position = 0
+                self.update_progress(position)
+                if self.completed:
+                    position = 0
                 self.settings['last'] = str(self.current)
                 self.settings['history'][str(self.current)] = position
             except AudioError: pass
+
+    def update_progress(self, position):
+        stat = self.stats.setdefault(str(self.current), {})
+        percent = 100 if self.completed else min(99, max(0, position * 100 // max(1, self.audio.length)))
+        if stat.get('percent') != percent:
+            stat['percent'] = int(percent)
+            self.draw_progress(self.current)
+
+    def offer_resume(self):
+        path = Path(self.settings.get('last') or '')
+        library = Path(self.library_path.get())
+        if self.current or not path.is_file() or not path.is_relative_to(library) or path.parent == library:
+            return
+        if path not in media_files(path.parent):
+            return
+        popup = tk.Toplevel(self.root, bg=PANEL)
+        popup.transient(self.root)
+        popup.title(self.locale.tr('继续上次播放'))
+        popup.resizable(False, False)
+        prompt = tk.Label(popup, bg=PANEL, fg=ACCENT, font=(FONT, 12, 'bold'))
+        prompt.pack(pady=(18, 6))
+        position = self.settings['history'].get(str(path), 0)
+        tk.Label(popup, text=f'{path.name}  ·  {clock(position)}', wraplength=360,
+                 bg=PANEL, fg=FG, font=(FONT, 10)).pack(padx=24)
+        actions = tk.Frame(popup, bg=PANEL)
+        actions.pack(pady=16)
+
+        def dismiss(resume=False):
+            popup.destroy()
+            if resume:
+                self.resume_last()
+
+        def countdown(seconds):
+            if not seconds:
+                dismiss()
+                return
+            prompt.configure(text=f"{self.locale.tr('跳转到上次播放？')}  {seconds}s")
+            popup.after(1000, countdown, seconds - 1)
+
+        self.button(actions, '暂不', dismiss).pack(side='left', padx=6)
+        self.button(actions, '继续上次播放', lambda: dismiss(True), True).pack(side='left', padx=6)
+        popup.bind('<Escape>', lambda e: dismiss())
+        countdown(4)
+        popup.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - popup.winfo_reqwidth()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - popup.winfo_reqheight()) // 2
+        popup.geometry(f'+{x}+{y}')
+        popup.grab_set()
 
     def resume_last(self):
         last = self.settings.get('last')
@@ -1269,7 +1365,7 @@ class App:
             self.status.set('上次音频不在当前音频库内，请切换回原音频库。'); return
         self.project = library / relative.parts[0]
         self.shelf.pack_forget(); self.detail.pack(fill='both', expand=True)
-        self.enter_folder(path.parent, autoplay=False)
+        self.enter_folder(path.parent)
         self.tracks = media_files(path.parent)
         self.play_track(self.tracks.index(path), self.settings['history'].get(str(path), 0))
 
@@ -1356,6 +1452,7 @@ class App:
         if self.audio.opened:
             try:
                 position = self.audio.position()
+                self.update_progress(position)
                 self.translation_position = position
                 self.seekbar.configure(to=max(1,self.audio.length))
                 if not self.dragging: self.progress.set(position)
@@ -1364,6 +1461,7 @@ class App:
                 display=caption if self.subs_enabled.get() and not self.audio.is_video else ''
                 if self.caption_label.cget('text')!=display:self.caption_label.configure(text=display)
                 if self.playing and self.audio.mode() == 'stopped':
+                    self.completed = True
                     self.playing = False
                     if self.auto_next.get() and self.track_index + 1 < len(self.tracks):
                         self.play_track(self.track_index + 1)

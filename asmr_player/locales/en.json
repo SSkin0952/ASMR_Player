@@ -1,4 +1,9 @@
 {
+  "点击音频或视频开始播放": "Click an audio or video file to play",
+  "选择子目录继续浏览。": "Choose a subfolder.",
+  "跳转到上次播放？": "Resume last playback?",
+  "暂不": "Not now",
+
   "界面语言": "Language",
   "ASMR Player · 音频书架": "ASMR Player · Media Library",
   "音频项目  /  连续播放  /  同步字幕": "Projects / Autoplay / Subtitles",
